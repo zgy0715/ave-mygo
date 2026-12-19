@@ -40,10 +40,12 @@ public class EventDtos {
     ) {
     }
 
-    /** 演出曲视图：songTitle/duration 由 song 表联取 */
+    /** 演出曲视图：展示信息与官方试听外链由 song 表联取 */
     public record SetlistItemView(
             Integer orderNo, Boolean encore,
-            Long songId, String songTitle, Integer duration
+            Long songId, String songTitle, Integer duration,
+            String bandName, String coverUrl, String audioUrl,
+            String streamUrl, String mvUrl, String mvPlatform
     ) {
     }
 }

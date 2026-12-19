@@ -52,6 +52,7 @@ export const usePlayerStore = defineStore('player', {
     volume: (() => { try { return Number(localStorage.getItem(VOL_KEY)) || 0.8 } catch { return 0.8 } })(),
     muted: false,
     mode: loadMode(),
+    queueModeOverride: null,   // 当前队列的临时模式（例如场次曲表固定按顺序）
     notice: '',               // 队列操作提示
     noticeUndo: false,        // 提示是否带「撤销」
     undoAvailable: false,
@@ -62,6 +63,7 @@ export const usePlayerStore = defineStore('player', {
 
   getters: {
     current: (s) => s.queue[s.currentIndex] || null,
+    playbackMode: (s) => s.queueModeOverride || s.mode,
     isPlaying: (s) => s.state === 'playing',
     isLoading: (s) => s.state === 'loading',
     isPaused: (s) => s.state === 'paused',
@@ -128,6 +130,7 @@ export const usePlayerStore = defineStore('player', {
         currentIndex: this.currentIndex,
         pinnedEntryId: this._pinnedEntryId ?? null,
         queueSource: this.queueSource,
+        queueModeOverride: this.queueModeOverride,
         restart,
       }
       this.undoAvailable = true
@@ -145,6 +148,7 @@ export const usePlayerStore = defineStore('player', {
       this.currentIndex = snap.currentIndex
       this._pinnedEntryId = snap.pinnedEntryId
       this.queueSource = snap.queueSource
+      this.queueModeOverride = snap.queueModeOverride ?? null
       const restart = !!snap.restart
       this._undo = null
       this.undoAvailable = false
@@ -230,7 +234,7 @@ export const usePlayerStore = defineStore('player', {
      * 若选中的首曲与当前正在播放的是同一首：只更新队列与来源，不打断播放。
      * @param {Array} list 歌曲列表
      * @param {number} index 起始位置
-     * @param {{label?: string}} options label 用于提示与来源标注
+     * @param {{label?: string, mode?: string}} options label 用于提示与来源标注；mode 可为当前队列指定临时模式
      * @returns {'empty'|'unplayable'|'kept'|'replaced'}
      */
     playQueue(list, index = 0, options = {}) {
@@ -253,6 +257,7 @@ export const usePlayerStore = defineStore('player', {
       this.queue = entries
       this.currentIndex = start
       this.queueSource = options.label || ''
+      this.queueModeOverride = MODES.includes(options.mode) ? options.mode : null
       this._pinnedEntryId = null
       this._resetFailed()
       this.shuffleHistory = []
@@ -442,7 +447,7 @@ export const usePlayerStore = defineStore('player', {
     _onEnded() {
       const entry = this.current
       if (!entry) return
-      if (this.mode === 'one' && this._pinnedEntryId == null && !this._failedSet().has(entry.entryId)) {
+      if (this.playbackMode === 'one' && this._pinnedEntryId == null && !this._failedSet().has(entry.entryId)) {
         this._start({ auto: true })
         return
       }
@@ -472,7 +477,7 @@ export const usePlayerStore = defineStore('player', {
       const n = this.queue.length
       if (!n) { this._finish('no-playable'); return }
       // 顺序播放只向后找，不回头（否则「正常+失败」会在末尾无限循环）
-      if (this.mode === 'order' && !this._pinnedEntryId) {
+      if (this.playbackMode === 'order' && !this._pinnedEntryId) {
         for (let i = this.currentIndex + 1; i < n; i++) {
           const e = this.queue[i]
           if (!hasSource(e) || this._failedSet().has(e.entryId)) continue
@@ -608,8 +613,9 @@ export const usePlayerStore = defineStore('player', {
 
     /** 顺序 → 列表循环 → 单曲循环 → 随机 → 顺序 */
     cycleMode() {
-      const i = MODES.indexOf(this.mode)
+      const i = MODES.indexOf(this.playbackMode)
       this.mode = MODES[(i + 1) % MODES.length]
+      this.queueModeOverride = null
       try { localStorage.setItem(MODE_KEY, this.mode) } catch { /* 忽略 */ }
     },
 
@@ -644,10 +650,10 @@ export const usePlayerStore = defineStore('player', {
         if (pi >= 0 && pi !== this.currentIndex) target = pi
       }
       if (target < 0) {
-        if (this.mode === 'shuffle') {
+        if (this.playbackMode === 'shuffle') {
           if (dir > 0) target = this._randomIndex()
           else target = this.shuffleHistory?.length ? this.shuffleHistory.pop() : this._randomIndex()
-        } else if (this.mode === 'order') {
+        } else if (this.playbackMode === 'order') {
           const raw = this.currentIndex + dir
           if (raw >= n) { this._finish('finished'); return }
           target = raw < 0 ? this.currentIndex : raw
@@ -661,7 +667,7 @@ export const usePlayerStore = defineStore('player', {
         this._start({ auto })
         return
       }
-      if (this.mode === 'shuffle' && dir > 0 && target !== this.currentIndex) {
+      if (this.playbackMode === 'shuffle' && dir > 0 && target !== this.currentIndex) {
         const hist = Array.isArray(this.shuffleHistory) ? this.shuffleHistory : []
         this.shuffleHistory = [...hist.slice(-30), this.currentIndex]
       }
@@ -705,6 +711,7 @@ export const usePlayerStore = defineStore('player', {
       this.position = 0
       this.mediaDuration = 0
       this.queueSource = ''
+      this.queueModeOverride = null
       this.barCollapsed = false
       this._resetFailed()
       this._pinnedEntryId = null

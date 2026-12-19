@@ -122,6 +122,8 @@ public class EventService {
         if (items.isEmpty()) {
             return List.of();
         }
+        Map<Short, String> bandNames = bandRepository.findAll().stream()
+                .collect(Collectors.toMap(Band::getId, Band::getName));
         Map<Long, Song> songsById = songRepository.findByIdInAndStatus(
                         items.stream().map(SetlistItem::getSongId).toList(), (byte) 1)
                 .stream().collect(Collectors.toMap(Song::getId, Function.identity()));
@@ -132,7 +134,9 @@ public class EventService {
                     return new SetlistItemView(
                             i.getOrderNo(), i.getIsEncore() == (byte) 1,
                             i.getSongId(),
-                            song.getTitle(), song.getDuration());
+                            song.getTitle(), song.getDuration(),
+                            bandNames.get(song.getBandId()), song.getCoverUrl(), song.getAudioUrl(),
+                            song.getStreamUrl(), song.getMvUrl(), song.getMvPlatform());
                 })
                 .toList();
     }

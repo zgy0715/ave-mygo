@@ -511,6 +511,34 @@ describe('player store', () => {
     p.stop()
   })
 
+  it('场次曲序临时覆盖随机偏好；用户切换模式后按其新选择播放', () => {
+    const p = usePlayerStore()
+    p.mode = 'shuffle'
+    p.playQueue(
+      [song({ id: 1 }), song({ id: 2 }), song({ id: 3 })],
+      0,
+      { label: '本场曲序', mode: 'order' },
+    )
+    expect(p.mode).toBe('shuffle')
+    expect(p.playbackMode).toBe('order')
+
+    beginPlay(p).emit('end')
+    expect(p.current.id).toBe(2)
+    latest().emit('play')
+    latest().emit('end')
+    expect(p.current.id).toBe(3)
+
+    p.cycleMode()
+    expect(p.mode).toBe('repeat')
+    expect(p.playbackMode).toBe('repeat')
+    latest().emit('play')
+    latest().emit('end')
+    expect(p.current.id).toBe(1)
+    p.playQueue([song({ id: 4 }), song({ id: 5 })], 0)
+    expect(p.playbackMode).toBe('repeat')
+    p.stop()
+  })
+
   it('结束态可重新播放：从队列第一首可播项开始', () => {
     const p = usePlayerStore()
     p.playQueue([song({ id: 1, audioUrl: null }), song({ id: 2 }), song({ id: 3 })], 0)

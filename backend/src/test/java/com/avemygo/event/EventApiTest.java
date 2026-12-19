@@ -49,10 +49,11 @@ class EventApiTest {
         jdbc.update("INSERT INTO ticket_type(session_id,name,price,total_stock,sold_count,max_per_user,status,created_at,updated_at) "
                 + "VALUES(?,'[EV] 停售票',500.00,10,0,4,0,NOW(),NOW())", sessionId);
 
-        // setlist：2 首 + 1 首安可
-        jdbc.update("INSERT INTO setlist_item(session_id,song_id,order_no,is_encore) VALUES(?,1,1,0)", sessionId);
+        // setlist：含有官方试听的歌曲、安可曲，以及同一首歌的重复演奏条目
+        jdbc.update("INSERT INTO setlist_item(session_id,song_id,order_no,is_encore) VALUES(?,9,1,0)", sessionId);
         jdbc.update("INSERT INTO setlist_item(session_id,song_id,order_no,is_encore) VALUES(?,2,2,0)", sessionId);
         jdbc.update("INSERT INTO setlist_item(session_id,song_id,order_no,is_encore) VALUES(?,3,3,1)", sessionId);
+        jdbc.update("INSERT INTO setlist_item(session_id,song_id,order_no,is_encore) VALUES(?,9,4,1)", sessionId);
     }
 
     @AfterEach
@@ -94,14 +95,19 @@ class EventApiTest {
     }
 
     @Test
-    @DisplayName("E04 setlist：按序号返回，安可标记正确，标题非空")
+    @DisplayName("E04 setlist：保留曲序、重复演奏、安可标记与试听外链")
     void e04_setlist() throws Exception {
         mvc.perform(get("/api/v1/events/sessions/" + sessionId + "/setlist"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.data.length()").value(4))
                 .andExpect(jsonPath("$.data[0].orderNo").value(1))
                 .andExpect(jsonPath("$.data[2].encore").value(true))
-                .andExpect(jsonPath("$.data[0].songTitle").isNotEmpty());
+                .andExpect(jsonPath("$.data[0].songTitle").isNotEmpty())
+                .andExpect(jsonPath("$.data[0].audioUrl").isNotEmpty())
+                .andExpect(jsonPath("$.data[0].songId").value(9))
+                .andExpect(jsonPath("$.data[3].songId").value(9))
+                .andExpect(jsonPath("$.data[3].orderNo").value(4))
+                .andExpect(jsonPath("$.data[3].encore").value(true));
     }
 
     @Test

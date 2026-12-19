@@ -9,6 +9,8 @@ import FavoriteButton from '@/components/FavoriteButton.vue'
 import { myReminders, subscribeReminder, cancelReminder } from '@/api/reminder'
 import { isGateDismissed } from '@/utils/loginGate'
 import { useAuthStore } from '@/stores/auth'
+import { usePlayerStore } from '@/stores/player'
+import { hasSource } from '@/utils/playback'
 import { getEvent, getSetlist } from '@/api/event'
 import { listBands } from '@/api/song'
 import { createOrder, payOrder, cancelOrder, myOrders } from '@/api/order'
@@ -22,6 +24,7 @@ import { createOrder, payOrder, cancelOrder, myOrders } from '@/api/order'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const player = usePlayerStore()
 
 const event = ref(null)
 const bandSlug = ref('mygo')
@@ -35,6 +38,7 @@ const quantities = ref({})          // ticketTypeId → 数量
 const boughtBySession = ref({})     // sessionId → 该用户已购张数（限购要扣掉）
 const orderExpired = ref(false)     // 倒计时归零：弹窗切"已超时"态
 const setlist = ref([])             // 当前场次歌单
+const hasPlayableSetlist = computed(() => setlist.value.some((item) => hasSource(item)))
 const ordering = ref(false)
 const buyErr = ref('')
 
@@ -126,11 +130,17 @@ async function refreshEvent() {
 }
 
 async function loadSetlist() {
-  if (!activeSessionId.value) return (setlist.value = [])
+  const sessionId = activeSessionId.value
+  if (!sessionId) {
+    setlist.value = []
+    return
+  }
+  setlist.value = []
   try {
-    setlist.value = await getSetlist(activeSessionId.value)
+    const items = await getSetlist(sessionId)
+    if (activeSessionId.value === sessionId) setlist.value = items
   } catch {
-    setlist.value = []   // 歌单拉取失败不阻塞购票主流程
+    if (activeSessionId.value === sessionId) setlist.value = [] // 歌单拉取失败不阻塞购票主流程
   }
 }
 
@@ -138,6 +148,25 @@ async function loadSetlist() {
 function pickSession(id) {
   activeSessionId.value = id
   loadSetlist()
+}
+
+function playSetlist() {
+  if (!hasPlayableSetlist.value) return
+  const songs = setlist.value.map((item) => ({
+    id: item.songId,
+    title: item.songTitle,
+    bandName: item.bandName,
+    coverUrl: item.coverUrl,
+    audioUrl: item.audioUrl,
+    streamUrl: item.streamUrl,
+    mvUrl: item.mvUrl,
+    mvPlatform: item.mvPlatform,
+    duration: item.duration,
+    orderNo: item.orderNo,
+    encore: Boolean(item.encore),
+  }))
+  const label = [event.value?.title, session.value?.name].filter(Boolean).join(' · ')
+  player.playQueue(songs, 0, { label: `${label || '本场'} 曲序`, mode: 'order' })
 }
 
 // ===== 下单 → 倒计时 → 支付/取消 =====
@@ -285,8 +314,14 @@ onBeforeUnmount(() => clearInterval(timer))
           <p class="micro-accent mb-1.5">SETLIST — {{ session?.name }}</p>
           <h2 class="serif text-2xl font-semibold">本场歌单</h2>
         </div>
-        <p class="micro">{{ setlist.length }} SONGS</p>
+        <div class="flex items-center gap-3">
+          <p class="micro">{{ setlist.length }} SONGS</p>
+          <button class="btn-primary !px-3 !py-2 !text-xs" :disabled="!hasPlayableSetlist" @click="playSetlist">
+            按本场曲序试听
+          </button>
+        </div>
       </div>
+      <p class="mb-3 text-xs text-dim">播放使用官方试听片段，不是现场录音；缺少试听音源的曲目会保留在队列并自动跳过。</p>
       <ul class="card divide-y divide-line overflow-hidden">
         <li v-for="item in setlist" :key="item.orderNo" class="flex items-center gap-3 p-3 transition hover:bg-elevated sm:px-4">
           <span class="mono w-8 text-xs" :class="item.encore ? 'text-live' : 'text-faint'">
@@ -296,9 +331,18 @@ onBeforeUnmount(() => clearInterval(timer))
             {{ item.songTitle }}
             <span v-if="item.encore" class="ml-2 rounded bg-live/10 px-1.5 py-0.5 text-[10px] font-bold text-live">ENCORE</span>
           </RouterLink>
-          <span v-if="item.duration" class="tabular text-xs text-faint">
-            {{ Math.floor(item.duration / 60) }}:{{ String(item.duration % 60).padStart(2, '0') }}
-          </span>
+          <div class="flex shrink-0 items-center gap-2 text-xs text-faint">
+            <span v-if="item.duration" class="tabular">
+              {{ Math.floor(item.duration / 60) }}:{{ String(item.duration % 60).padStart(2, '0') }}
+            </span>
+            <a v-if="!hasSource(item) && item.mvUrl" :href="item.mvUrl" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
+              查看 MV
+            </a>
+            <a v-else-if="!hasSource(item) && item.streamUrl" :href="item.streamUrl" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
+              官方链接
+            </a>
+            <span v-else-if="!hasSource(item)" class="text-amber-700">暂无试听</span>
+          </div>
         </li>
       </ul>
     </section>

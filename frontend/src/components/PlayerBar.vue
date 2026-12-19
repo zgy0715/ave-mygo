@@ -97,7 +97,7 @@ const pillStatus = computed(() => ({
   idle: '已加入队列',
 }[player.state] || ''))
 
-const modeLabel = computed(() => MODE_LABELS[player.mode] || '顺序播放')
+const modeLabel = computed(() => MODE_LABELS[player.playbackMode] || '顺序播放')
 
 /* ===== 音量：自定义拖拽 ===== */
 const volDragging = ref(false)
@@ -187,6 +187,7 @@ function onVolUp(e) {
                 >{{ s.title }}</span>
                 <span class="block truncate text-[11px] text-faint">
                   {{ s.albumName || '未收录单曲' }}
+                  <span v-if="s.encore" class="ml-1 rounded bg-live/10 px-1 text-[9px] font-bold text-live">ENCORE</span>
                   <span v-if="!hasSource(s)" class="ml-1 text-amber-700">· 暂无试听</span>
                 </span>
               </span>
@@ -305,11 +306,11 @@ function onVolUp(e) {
               :aria-label="`播放模式：${modeLabel}`"
               @click="player.cycleMode"
             >
-              <span v-if="player.mode === 'order' || player.mode === 'repeat'" class="relative flex items-center">
+              <span v-if="player.playbackMode === 'order' || player.playbackMode === 'repeat'" class="relative flex items-center">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h11l-2.5-2.5M20 16H9l2.5 2.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                <span v-if="player.mode === 'repeat'" class="absolute -right-1.5 -bottom-1 text-[8px] font-bold text-primary">∞</span>
+                <span v-if="player.playbackMode === 'repeat'" class="absolute -right-1.5 -bottom-1 text-[8px] font-bold text-primary">∞</span>
               </span>
-              <span v-else-if="player.mode === 'one'" class="relative flex items-center">
+              <span v-else-if="player.playbackMode === 'one'" class="relative flex items-center">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h11l-2.5-2.5M20 16H9l2.5 2.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
                 <span class="absolute -right-1.5 -bottom-1 text-[8px] font-bold text-primary">1</span>
               </span>
