@@ -6,6 +6,7 @@ import FavoriteButton from '@/components/FavoriteButton.vue'
 import { usePlayerStore } from '@/stores/player'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
+import { hasSource } from '@/utils/playback'
 
 /** 歌曲卡片：封面网格用（真接口字段）。点击封面进详情，播放钮直接入队 */
 const props = defineProps({ song: { type: Object, required: true } })
@@ -29,9 +30,13 @@ const BAND_STYLE = {
 const band = computed(() => BAND_STYLE[slug.value])
 const tags = computed(() => (props.song.tags || '').split(',').filter(Boolean))
 
+const isCurrent = computed(() => player.current?.id === props.song.id)
+const isCurrentPlaying = computed(() => isCurrent.value && player.isPlaying)
+
 function onPlay() {
-  // 无官方试听：静音"演示播放"没有意义，直接进详情页走 MV / 外链
-  if (!props.song.audioUrl) {
+  // P01/P04：缺源歌曲不进入播放器计时，直接进详情页走 MV / 官方外链；
+  // 有源歌曲走单曲试听（已在队列则定位，未入队插到当前项之后，不替换队列）
+  if (!hasSource(props.song)) {
     router.push(`/songs/${props.song.id}`)
     return
   }
@@ -60,20 +65,22 @@ function onPlay() {
 
     <button
       class="absolute right-4 top-[7.25rem] flex h-9 w-9 scale-75 items-center justify-center rounded-full bg-primary text-white opacity-0 shadow-lg transition-all duration-300 group-hover:scale-100 group-hover:opacity-100"
-      :class="player.current?.id === song.id && player.isPlaying && '!scale-100 !opacity-100'"
+      :class="isCurrentPlaying && '!scale-100 !opacity-100'"
       style="transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1)"
-      aria-label="播放"
+      :aria-label="isCurrentPlaying ? `暂停 ${song.title}` : `播放 ${song.title}`"
+      :title="isCurrentPlaying ? '暂停' : '试听'"
       @click="onPlay"
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+      <svg v-if="!isCurrentPlaying" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+      <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg>
     </button>
 
-    <!-- 加入播放列表（不打断当前播放） -->
+    <!-- 加入队列（不打断当前播放） -->
     <button
       class="absolute right-14 top-[7.25rem] flex h-9 w-9 scale-75 items-center justify-center rounded-full border border-line bg-surface text-dim opacity-0 shadow-lg transition-all duration-300 hover:border-primary hover:text-primary group-hover:scale-100 group-hover:opacity-100"
       style="transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1)"
-      aria-label="加入播放列表"
-      title="加入播放列表"
+      aria-label="加入队列"
+      title="加入队列"
       @click.stop="player.addToQueue(song)"
     >
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>

@@ -1,15 +1,15 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import CoverArt from '@/components/CoverArt.vue'
 import PageBack from '@/components/PageBack.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import SongRow from '@/components/SongRow.vue'
 import { getPlaylist, removeSongFromPlaylist } from '@/api/playlist'
 import { usePlaylistStore } from '@/stores/playlists'
 import { usePlayerStore } from '@/stores/player'
-import { slugByBandId } from '@/utils/band'
+import { hasSource } from '@/utils/playback'
 
-/** 歌单详情：播放全部 / 单曲播放 / 移除；改名删除走列表页入口 */
+/** 歌单详情：播放全部（明确替换队列）/ 单曲试听（P04）/ 移除；改名删除走列表页入口 */
 const route = useRoute()
 const router = useRouter()
 const player = usePlayerStore()
@@ -35,11 +35,26 @@ onMounted(load)
 
 const songs = computed(() => detail.value?.songs || [])
 
+/** 播放整张歌单：明确替换现有队列，来源标注歌单名 */
 function playAll() {
-  if (songs.value.length) player.playQueue(songs.value, 0)
+  if (songs.value.length) player.playQueue(songs.value, 0, { label: detail.value?.name || '歌单' })
 }
-function playOne(i) {
-  player.playQueue(songs.value, i)
+
+function playOne(index) {
+  const s = songs.value[index]
+  if (!s) return
+  // 缺源：不启动播放器，提示并进详情看 MV / 官方链接，原播放不受影响
+  if (!hasSource(s)) {
+    player.play(s)
+    router.push(`/songs/${s.id}`)
+    return
+  }
+  // 尚无队列：按歌单顺序从所选项建队；已有队列：单曲试听规则（不替换队列）
+  if (!player.queue.length || player.currentIndex < 0) {
+    player.playQueue(songs.value, index, { label: detail.value?.name || '歌单' })
+  } else {
+    player.play(s)
+  }
 }
 
 async function removeSong(s) {
@@ -55,13 +70,11 @@ async function removeSong(s) {
     acting.value = 0
   }
 }
-
-const fmt = (sec) => (sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '—')
 </script>
 
 <template>
-  <div class="wrap py-8">
-    <PageBack label="返回歌单列表" fallback="/playlists" />
+  <div class="wrap pb-8 pt-28 md:pt-8">
+    <PageBack label="歌单列表" fallback="/playlists" />
 
     <div v-if="loading" class="mt-4 card p-4"><div class="h-48 animate-pulse rounded-lg bg-base"></div></div>
 
@@ -71,49 +84,29 @@ const fmt = (sec) => (sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart
 
     <template v-else-if="detail">
       <!-- 头部 -->
-      <div class="mt-4 flex flex-wrap items-end justify-between gap-4">
+      <div class="flex flex-wrap items-end justify-between gap-4">
         <div class="min-w-0">
           <h1 class="serif truncate text-2xl font-semibold sm:text-3xl">{{ detail.name }}</h1>
           <p v-if="detail.description" class="mt-1 text-sm text-dim">{{ detail.description }}</p>
           <p class="mt-1 text-xs text-faint">{{ songs.length }} 首</p>
         </div>
         <div class="flex gap-2">
-          <button class="btn-primary !px-4 !py-2 !text-xs" :disabled="!songs.length" @click="playAll">▶ 播放全部</button>
+          <button class="btn-primary !px-4 !py-2 !text-xs" :disabled="!songs.length" title="用这张歌单替换当前播放队列" @click="playAll">▶ 播放全部</button>
           <button class="btn-ghost !px-3 !py-2 !text-xs" @click="router.push('/songs')">＋ 添加歌曲</button>
         </div>
       </div>
 
       <!-- 歌曲列表 -->
-      <div v-if="songs.length" class="card mt-5 divide-y divide-line overflow-hidden">
-        <div
+      <div v-if="songs.length" class="card mt-5 divide-y divide-line overflow-visible">
+        <SongRow
           v-for="(s, i) in songs"
           :key="s.id"
-          class="group flex items-center gap-3 p-3 transition hover:bg-elevated sm:gap-4 sm:px-4"
-        >
-          <button class="relative shrink-0 cursor-pointer" :aria-label="`播放 ${s.title}`" @click="playOne(i)">
-            <CoverArt :title="s.title" :band="slugByBandId(s.bandId)" :cover-url="s.coverUrl || ''" class="h-11 w-11" rounded="rounded-md" />
-            <span class="absolute inset-0 flex items-center justify-center rounded-md bg-black/45 text-white opacity-0 transition group-hover:opacity-100">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
-            </span>
-          </button>
-
-          <RouterLink :to="`/songs/${s.id}`" class="min-w-0 flex-1">
-            <p class="truncate text-sm font-semibold" :class="player.current?.id === s.id && 'text-primary'">{{ s.title }}</p>
-            <p class="mt-0.5 truncate text-xs text-faint">{{ s.albumName || '未收录单曲' }} · {{ s.bandName }}</p>
-          </RouterLink>
-
-          <span class="tabular hidden w-12 text-right text-xs text-faint sm:block">{{ fmt(s.duration) }}</span>
-
-          <button
-            class="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-faint opacity-0 transition group-hover:opacity-100 hover:bg-base hover:text-red-500 disabled:opacity-40"
-            title="从歌单移除"
-            aria-label="从歌单移除"
-            :disabled="acting === s.id"
-            @click="removeSong(s)"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13" /></svg>
-          </button>
-        </div>
+          :song="s"
+          :subtitle="`${s.albumName || '未收录单曲'} · ${s.bandName || ''}`"
+          removable
+          @play="playOne(i)"
+          @remove="removeSong(s)"
+        />
       </div>
 
       <EmptyState

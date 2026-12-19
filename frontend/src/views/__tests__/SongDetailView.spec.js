@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import SongDetailView from '@/views/SongDetailView.vue'
 
@@ -83,5 +83,70 @@ describe('歌曲详情 MV 来源边界', () => {
     const url = prefix + 'a'.repeat(256 - prefix.length)
     const view = await showSong(url, 'YOUTUBE')
     expect(view.text()).toContain('该曲暂无官方 MV 源')
+  })
+})
+
+describe('歌曲详情试听入口（P01 / P02）', () => {
+  async function showPlayableSong(songOver = {}) {
+    getSong.mockResolvedValue({
+      id: 42, title: '测试曲目', bandName: 'MyGO!!!!!', albumId: null,
+      duration: 230, audioUrl: 'https://example.com/a.mp3', mvUrl: null, mvPlatform: null,
+      ...songOver,
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/songs/:id', component: SongDetailView }],
+    })
+    await router.push('/songs/42')
+    await router.isReady()
+    wrapper = mount(SongDetailView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: { CoverArt: true, FavoriteButton: true, AddToPlaylistMenu: true, PageBack: true },
+      },
+    })
+    await flushPromises()
+    return { wrapper, pinia }
+  }
+  const playBtn = (view) => view.findAll('button').find((b) => b.classes().includes('btn-primary'))
+
+  it('播放同一首时详情按钮与底栏同步显示暂停；切到别曲后显示该曲试听入口；完整曲长独立展示', async () => {
+    const { wrapper: view, pinia } = await showPlayableSong()
+    const { usePlayerStore } = await import('@/stores/player')
+    const player = usePlayerStore(pinia)
+    expect(playBtn(view).text()).toContain('播放试听')
+    expect(view.text()).toContain('完整曲长')
+    expect(view.text()).toContain('3:50')
+
+    player.$patch({
+      queue: [{ id: 42, entryId: 1, title: '测试曲目', audioUrl: 'https://example.com/a.mp3' }],
+      currentIndex: 0,
+      state: 'playing',
+    })
+    await view.vm.$nextTick()
+    expect(playBtn(view).text()).toContain('暂停试听')
+
+    player.$patch({ state: 'paused' })
+    await view.vm.$nextTick()
+    expect(playBtn(view).text()).toContain('继续试听')
+
+    // 播放的是另一首 → 当前详情显示自己的试听入口
+    player.$patch({
+      queue: [{ id: 99, entryId: 2, title: '别曲', audioUrl: 'https://example.com/b.mp3' }],
+      currentIndex: 0,
+      state: 'playing',
+    })
+    await view.vm.$nextTick()
+    expect(playBtn(view).text()).toContain('播放试听')
+  })
+
+  it('缺源曲目不提供静音演示播放，改为说明并保留 MV / 官方入口', async () => {
+    const { wrapper: view } = await showPlayableSong({ audioUrl: null, mvUrl: 'https://player.bilibili.com/player.html?bvid=BV1test' })
+    expect(playBtn(view)).toBeUndefined()
+    expect(view.text()).toContain('该曲暂无官方试听外链')
+    expect(view.text()).toContain('载入 MV 播放器')
+    expect(view.text()).not.toContain('静音演示')
   })
 })

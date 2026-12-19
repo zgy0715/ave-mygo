@@ -48,7 +48,7 @@ describe('SongCard', () => {
   it('无音源时点击播放 → 跳详情页', async () => {
     await router.push('/')
     const w = mountCard({ audioUrl: null })
-    await w.find('button[aria-label="播放"]').trigger('click')
+    await w.find('button[aria-label^="播放"]').trigger('click')
     await flushPromises()          // 导航是异步 Promise，等它落地
     expect(router.currentRoute.value.fullPath).toBe('/songs/42')
   })
@@ -56,7 +56,7 @@ describe('SongCard', () => {
   it('有音源时不跳详情（走播放器）', async () => {
     await router.push('/')
     const w = mountCard({ audioUrl: 'https://example.com/a.mp3' })
-    await w.find('button[aria-label="播放"]').trigger('click')
+    await w.find('button[aria-label^="播放"]').trigger('click')
     expect(router.currentRoute.value.fullPath).toBe('/')
   })
 

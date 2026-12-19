@@ -1,223 +1,732 @@
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
 import { Howl } from 'howler'
+import { hasSource } from '@/utils/playback'
 
 const VOL_KEY = 'player:volume'
-const MODE_KEY = 'player:mode'
+const MODE_KEY = 'player:mode:v2'
+const LEGACY_MODE_KEY = 'player:mode'
+
+/** 播放模式：order 顺序（播完停止）/ repeat 列表循环 / one 单曲循环 / shuffle 随机 */
+export const MODES = ['order', 'repeat', 'one', 'shuffle']
+export const MODE_LABELS = {
+  order: '顺序播放',
+  repeat: '列表循环',
+  one: '单曲循环',
+  shuffle: '随机播放',
+}
+
+function loadMode() {
+  try {
+    const v2 = localStorage.getItem(MODE_KEY)
+    if (v2 && MODES.includes(v2)) return v2
+    const legacy = localStorage.getItem(LEGACY_MODE_KEY)
+    // 旧版 repeat 是「单曲循环」，与新版含义不同 → 迁移为 one
+    if (legacy === 'repeat') { localStorage.setItem(MODE_KEY, 'one'); return 'one' }
+    if (legacy === 'order' || legacy === 'shuffle') { localStorage.setItem(MODE_KEY, legacy); return legacy }
+  } catch { /* 存储不可用 */ }
+  return 'order'
+}
+
+let entrySeq = 0
+const newEntry = (song) => ({ ...song, entryId: ++entrySeq })
 
 /**
- * 全局播放器（Pinia）：
- * - 有 audioUrl → Howler 真实播放（官方音源外链，站内不托管）
- * - 无 audioUrl → 演示模式：进度条模拟走动（明确标注"试听待补充"）
- *
- * 关键修复：Howler 播放时用同步定时器把真实播放位置写回 store，
- * 否则 UI 进度条永远停在 0:00。
- * 播放模式：order 顺序 / repeat 单曲循环 / shuffle 随机。
+ * 全局播放器（Pinia，docs/22）：
+ * - 状态机：idle / loading / playing / paused / waiting / error / ended
+ * - 进度与拖动只认真实媒体时长（mediaDuration）；歌曲完整时长仅用于资料展示
+ * - 没有官方试听外链的曲目绝不启动模拟计时；连续播放自动跳过并限制每轮每项最多尝试一次
+ * - 单曲试听（play）：已在队列 → 定位；未入队 → 插到当前项之后并切换，不替换整条队列
+ * - 整组播放（playQueue）：明确替换队列；与当前曲同曲时保留播放进度不打断
+ * - 队列条目用 entryId 定位，歌曲 id 只识别作品（同一场 Live 可重复出现同一首）
  */
 export const usePlayerStore = defineStore('player', {
   state: () => ({
     queue: [],
     currentIndex: -1,
-    isPlaying: false,
-    position: 0,                                   // 秒
-    volume: Number(localStorage.getItem(VOL_KEY)) || 0.8,
+    state: 'idle',
+    endReason: '',            // '' | 'finished' | 'no-playable'
+    position: 0,              // 秒（真实媒体位置）
+    mediaDuration: 0,         // 秒（真实媒体片段时长；未知为 0）
+    errorMessage: '',
+    volume: (() => { try { return Number(localStorage.getItem(VOL_KEY)) || 0.8 } catch { return 0.8 } })(),
     muted: false,
-    mode: localStorage.getItem(MODE_KEY) || 'order',  // order | repeat | shuffle
-    notice: '',                                    // 队列操作提示（播放条上浮提示条）
-    barCollapsed: false,                           // 播放条是否收起（收起≠停止，音乐继续）
+    mode: loadMode(),
+    notice: '',               // 队列操作提示
+    noticeUndo: false,        // 提示是否带「撤销」
+    undoAvailable: false,
+    barCollapsed: false,      // 收起 ≠ 停止，音乐继续
+    queueSource: '',          // 当前队列来源标注（本页歌曲 / 歌单名）
+    shuffleHistory: [],       // 随机模式下的上一条历史（供「上一首」回退）
   }),
 
   getters: {
     current: (s) => s.queue[s.currentIndex] || null,
+    isPlaying: (s) => s.state === 'playing',
+    isLoading: (s) => s.state === 'loading',
+    isPaused: (s) => s.state === 'paused',
+    isWaiting: (s) => s.state === 'waiting',
+    isError: (s) => s.state === 'error',
+    isEnded: (s) => s.state === 'ended',
+    isIdle: (s) => s.state === 'idle',
+    /** 是否已拿到真实媒体时长（未知时禁用拖动、显示 --:--） */
+    hasMediaDuration: (s) => s.mediaDuration > 0,
+    canSeek: (s) => s.mediaDuration > 0 && (s.state === 'playing' || s.state === 'paused'),
     progressPct(s) {
-      const d = this.current?.duration || 0
-      return d ? Math.min(100, (s.position / d) * 100) : 0
+      if (!this.mediaDuration) return 0
+      return Math.max(0, Math.min(100, (s.position / s.mediaDuration) * 100))
     },
     /** 实际生效音量（静音时为 0） */
     effectiveVolume: (s) => (s.muted ? 0 : s.volume),
+    playableCount: (s) => s.queue.filter((e) => hasSource(e)).length,
+    canUndo: (s) => s.noticeUndo && s.undoAvailable,
   },
 
   actions: {
-    /** 单曲入队并播放 */
-    play(song) {
-      if (this.current?.id === song.id) return this.toggle()
-      this.queue = [song]
-      this.currentIndex = 0
-      this._start()
+    /* ================= 队列查询辅助 ================= */
+
+    /** 按歌曲 id 找队列条目：优先当前项 → 当前项之后最近的 → 队首 */
+    _findEntryIndex(songId) {
+      const idxs = []
+      this.queue.forEach((e, i) => { if (e.id === songId) idxs.push(i) })
+      if (!idxs.length) return -1
+      if (idxs.includes(this.currentIndex)) return this.currentIndex
+      const after = idxs.find((i) => i > this.currentIndex)
+      return after !== undefined ? after : idxs[0]
     },
 
-    /** 整单入队，从第 index 首开始播；点的若正是当前曲 → 暂停/恢复 */
-    playQueue(list, index = 0) {
-      if (this.current?.id === list[index]?.id) return this.toggle()
-      this.queue = [...list]
-      this.currentIndex = index
-      this._start()
+    /** 在列表中按方向找第一个有试听源的条目（最多扫描一整圈） */
+    _findPlayableIndex(list, startIndex, dir = 1) {
+      const n = list.length
+      if (!n) return -1
+      const start = Math.min(Math.max(startIndex, 0), n - 1)
+      for (let step = 0; step < n; step++) {
+        const i = dir >= 0 ? (start + step) % n : (start - step + n * 2) % n
+        if (hasSource(list[i])) return i
+      }
+      return -1
+    },
+
+    /** 本轮已失败的队列条目（entryId 集合） */
+    _failedSet() {
+      if (!(this._failed instanceof Set)) this._failed = new Set()
+      return this._failed
+    },
+    _resetFailed() {
+      this._failed = new Set()
+    },
+
+    _clearUndo() {
+      this._undo = null
+      this.undoAvailable = false
+      this.noticeUndo = false
+    },
+
+    _saveUndo(restart = false) {
+      this._undo = {
+        queue: [...this.queue],
+        currentIndex: this.currentIndex,
+        pinnedEntryId: this._pinnedEntryId ?? null,
+        queueSource: this.queueSource,
+        restart,
+      }
+      this.undoAvailable = true
     },
 
     /**
-     * 加入播放列表（不打断当前播放）
-     * @param {object} song 歌曲
-     * @param {boolean} next true = 插到当前曲之后（下一首播放）
-     * @returns {'started'|'playing'|'exists'|'added'}
+     * 撤销最近一次队列调整：
+     * - 「下一首播放」的移动/插入：只还原顺序，不打断当前播放
+     * - 「播放本页/整张歌单」替换了正在收听的旧队列：还原旧队列并恢复旧曲播放
      */
-    addToQueue(song, next = false) {
-      if (!this.queue.length) {
-        this.play(song)
-        this._notify('已开始播放')
+    undoQueueChange() {
+      if (!this._undo) return false
+      const snap = this._undo
+      this.queue = snap.queue
+      this.currentIndex = snap.currentIndex
+      this._pinnedEntryId = snap.pinnedEntryId
+      this.queueSource = snap.queueSource
+      const restart = !!snap.restart
+      this._undo = null
+      this.undoAvailable = false
+      this.noticeUndo = false
+      if (restart && this.current && hasSource(this.current)) {
+        this._resetFailed()
+        this._start()
+        this._notify('已撤销，恢复原队列并继续试听')
+      } else {
+        this._notify('已撤销队列调整')
+      }
+      return true
+    },
+
+    _notify(msg, { undo = false, ms } = {}) {
+      this.notice = msg
+      this.noticeUndo = !!undo
+      clearTimeout(this._noticeTimer)
+      this._noticeTimer = setTimeout(() => {
+        this.notice = ''
+        this.noticeUndo = false
+        if (undo) {
+          // 提示消失后不能再撤销，避免恢复一份陈旧快照
+          this._undo = null
+          this.undoAvailable = false
+        }
+      }, ms || (undo ? 4200 : 2200))
+    },
+
+    /* ================= 播放入口 ================= */
+
+    /**
+     * 单曲试听（搜索、首页、详情、曲库点播放图标统一走这里）：
+     * - 缺源：不改队列、不打断当前播放，返回 'unplayable'
+     * - 目标已在队列：定位该项（同曲则暂停/恢复）
+     * - 未入队：插到当前项之后并切换，不替换其余队列
+     * @returns {'unplayable'|'toggled'|'jumped'|'inserted'|'started'|'noop'}
+     */
+    play(song) {
+      if (!song) return 'noop'
+      if (!hasSource(song)) {
+        this._notify(`《${song.title}》暂无试听音源，可查看详情里的 MV 或官方链接`)
+        return 'unplayable'
+      }
+      const existing = this._findEntryIndex(song.id)
+      if (existing >= 0) {
+        if (existing === this.currentIndex) {
+          if (this.state === 'idle' || this.state === 'ended' || this.state === 'error') {
+            this._failedSet().delete(this.current.entryId)
+            this._clearUndo()
+            this._start()
+            return 'started'
+          }
+          if (this.state === 'loading') return 'noop'
+          this.toggle()
+          return 'toggled'
+        }
+        this._clearUndo()
+        this._pinnedEntryId = null
+        this.currentIndex = existing
+        this._resetFailed()
+        this._start()
+        return 'jumped'
+      }
+      this._clearUndo()
+      this._pinnedEntryId = null
+      this._resetFailed()
+      if (!this.queue.length || this.currentIndex < 0) {
+        this.queue = [newEntry(song)]
+        this.currentIndex = 0
+        this._start()
         return 'started'
       }
-      if (this.current?.id === song.id) {
+      const entry = newEntry(song)
+      this.queue.splice(this.currentIndex + 1, 0, entry)
+      this.currentIndex += 1
+      this._start()
+      return 'inserted'
+    },
+
+    /**
+     * 整组播放（播放本页 / 播放整张歌单）：明确替换队列。
+     * 若选中的首曲与当前正在播放的是同一首：只更新队列与来源，不打断播放。
+     * @param {Array} list 歌曲列表
+     * @param {number} index 起始位置
+     * @param {{label?: string}} options label 用于提示与来源标注
+     * @returns {'empty'|'unplayable'|'kept'|'replaced'}
+     */
+    playQueue(list, index = 0, options = {}) {
+      const entries = (list || []).filter(Boolean).map(newEntry)
+      if (!entries.length) { this.stop(); return 'empty' }
+      const start = this._findPlayableIndex(entries, index, 1)
+      if (start < 0) {
+        this._notify('暂无可试听歌曲')
+        return 'unplayable'
+      }
+      const prev = this.current
+      const prevState = this.state
+      const keepPlaying = !!prev && entries[start].id === prev.id
+        && ['playing', 'paused', 'loading', 'waiting'].includes(prevState)
+      // 替换一份正在收听的旧队列 → 提示里给「撤销」
+      const undoReplace = !keepPlaying && this.queue.length > 0 && !!prev
+        && !['idle', 'ended'].includes(prevState)
+      if (undoReplace) this._saveUndo(true)
+      else this._clearUndo()
+      this.queue = entries
+      this.currentIndex = start
+      this.queueSource = options.label || ''
+      this._pinnedEntryId = null
+      this._resetFailed()
+      this.shuffleHistory = []
+      const count = this.playableCount
+      if (keepPlaying) {
+        this._currentEntryId = entries[start].entryId
+        this._notify(`已更新队列：${options.label || '播放列表'}（${count} 首可试听）`)
+        return 'kept'
+      }
+      const requested = Math.min(Math.max(index, 0), entries.length - 1)
+      const skipped = start !== requested
+      this._start()
+      const prefix = options.label ? `正在试听${options.label}` : '开始播放队列'
+      this._notify(
+        `${prefix}（${count} 首可试听）${skipped ? '，已跳过无试听歌曲' : ''}`,
+        { undo: undoReplace },
+      )
+      return 'replaced'
+    },
+
+    /**
+     * 加入队列 / 下一首播放
+     * - 空队列：仅加入不自动播放（提供播放按钮开始）
+     * - 下一首播放：已在队列则移动到当前项之后；否则插入；可撤销
+     * @returns {'queued'|'added'|'moved'|'exists'|'playing'}
+     */
+    addToQueue(song, next = false) {
+      if (!song) return 'noop'
+      const entry = newEntry(song)
+      if (!this.queue.length || this.currentIndex < 0) {
+        this._clearUndo()
+        this._teardown()
+        this.queue = [entry]
+        this.currentIndex = 0
+        this.state = 'idle'
+        this.position = 0
+        this.mediaDuration = 0
+        this._notify('已加入队列，点击播放开始')
+        return 'queued'
+      }
+      const existing = this._findEntryIndex(song.id)
+      if (existing === this.currentIndex) {
+        if (this.state === 'idle') { this._notify('已在队列中'); return 'exists' }
         this._notify('这首正在播放')
         return 'playing'
       }
-      if (this.queue.some((s) => s.id === song.id)) {
-        this._notify('已在播放列表中')
+      if (next) {
+        this._saveUndo()
+        if (existing >= 0) {
+          const [moved] = this.queue.splice(existing, 1)
+          let cur = this.currentIndex
+          if (existing < cur) cur -= 1
+          this.queue.splice(cur + 1, 0, moved)
+          this.currentIndex = cur
+          this._pinnedEntryId = moved.entryId
+          this._notify(`下一首将播放《${moved.title}》`, { undo: true })
+          return 'moved'
+        }
+        this.queue.splice(this.currentIndex + 1, 0, entry)
+        this._pinnedEntryId = entry.entryId
+        this._notify(`下一首将播放《${entry.title}》`, { undo: true })
+        return 'added'
+      }
+      if (existing >= 0) {
+        this._notify('已在队列中')
         return 'exists'
       }
-      if (next) {
-        this.queue.splice(this.currentIndex + 1, 0, song)
-        this._notify('已插到下一首')
-      } else {
-        this.queue.push(song)
-        this._notify(`已加入播放列表（${this.queue.length} 首）`)
-      }
+      this.queue.push(entry)
+      this._notify(`已加入队列（${this.queue.length} 首）`)
       return 'added'
     },
 
-    _notify(msg) {
-      this.notice = msg
-      clearTimeout(this._noticeTimer)
-      this._noticeTimer = setTimeout(() => (this.notice = ''), 2200)
+    /** 队列抽屉里点某一项：切过去播放（不改变队列顺序） */
+    playAt(i) {
+      if (i < 0 || i >= this.queue.length) return
+      const entry = this.queue[i]
+      if (!hasSource(entry)) {
+        this._notify(`《${entry.title}》暂无试听音源，可前往详情查看 MV 或官方链接`)
+        return
+      }
+      this._clearUndo()
+      if (i === this.currentIndex) {
+        if (['idle', 'ended', 'error'].includes(this.state)) {
+          this._failedSet().delete(entry.entryId)
+          this._start()
+        } else {
+          this.toggle()
+        }
+        return
+      }
+      this._pinnedEntryId = null
+      this.currentIndex = i
+      this._resetFailed()
+      this._start()
     },
 
-    /** 收起播放条：只是隐藏 UI，播放不中断 */
-    collapseBar() { this.barCollapsed = true },
-    expandBar() { this.barCollapsed = false },
+    /* ================= 播放控制 ================= */
 
-    _start() {
+    _checkFailGuard(howl, req) {
+      return req === this._reqId && this._howl === howl
+    },
+
+    _syncDuration(howl) {
+      try {
+        const d = howl?.duration?.()
+        if (typeof d === 'number' && Number.isFinite(d) && d > 0) this.mediaDuration = d
+      } catch { /* 忽略 */ }
+    },
+
+    _start({ auto = false } = {}) {
       this._teardown()
+      const entry = this.current
+      if (!entry) { this.state = 'idle'; return }
+      this._auto = auto
+      const req = ++this._reqId
+      this._currentEntryId = entry.entryId
       this.position = 0
-      this._paused = false
-      this.barCollapsed = false   // 开始播放时自动展开播放条
-      const song = this.current
-      if (!song) return
-
-      if (song.audioUrl) {
-        this._howl = new Howl({
-          src: [song.audioUrl],
+      this.mediaDuration = 0
+      this.errorMessage = ''
+      this.endReason = ''
+      this.barCollapsed = false
+      this.state = 'loading'
+      if (!hasSource(entry) || this._failedSet().has(entry.entryId)) {
+        this._handleFailure('no-source')
+        return
+      }
+      let howl
+      try {
+        howl = new Howl({
+          src: [entry.audioUrl],
           html5: true,
+          preload: true,
           volume: this.effectiveVolume,
         })
-        this._howl.play()
-        this._howl.on('end', () => this._onEnded())
-        this._howl.on('playerror', () => {
-          console.warn('[player] 音源失效，跳下一首')
-          this.next()
-        })
-        // 位置同步：真实播放进度写回 store（否则进度条永远 0:00）
-        this._syncTimer = setInterval(() => {
-          if (!this._howl || this._paused) return
-          const t = this._howl.seek()
-          if (typeof t === 'number' && !Number.isNaN(t)) this.position = t
-        }, 250)
-      } else {
-        // 演示模式：每 250ms 推进 0.25s；duration 缺失则用 0 兜底（防 NaN）
-        const dur = Number(song.duration) || 0
-        this._timer = setInterval(() => {
-          if (this._paused || !dur) return
-          this.position = Math.min(this.position + 0.25, dur)
-          if (this.position >= dur) this._onEnded()
-        }, 250)
+      } catch (e) {
+        this._handleFailure(e)
+        return
       }
-      this.isPlaying = true
+      this._howl = markRaw(howl)
+      const alive = () => req === this._reqId && this._howl === howl
+
+      // 先注册事件再发起播放：旧回调被 reqId 隔离，不得改变新曲状态
+      howl.on('load', () => { if (alive()) this._syncDuration(howl) })
+      howl.on('play', () => {
+        if (!alive()) return
+        this.state = 'playing'
+        this._syncDuration(howl)
+        this._resetFailed()        // 成功开始新一轮播放，重置失败记录
+      })
+      howl.on('pause', () => {
+        if (!alive()) return
+        if (this.state === 'playing') this.state = 'paused'
+      })
+      howl.on('end', () => { if (alive()) this._onEnded() })
+      howl.on('loaderror', (_, err) => { if (alive()) this._handleFailure(err) })
+      howl.on('playerror', (_, err) => {
+        if (!alive()) return
+        const msg = typeof err === 'string' ? err : err?.message || ''
+        if (/user interaction|not allowed|autoplay/i.test(msg)) {
+          // 浏览器自动播放策略拦截：保留当前项，等待用户点击
+          this.state = 'waiting'
+          this._notify('浏览器阻止了自动播放，点击继续试听')
+        } else {
+          this._handleFailure(err)
+        }
+      })
+
+      try {
+        howl.play()
+      } catch (e) {
+        this._handleFailure(e)
+        return
+      }
+
+      // 真实媒体位置写回 store
+      this._syncTimer = setInterval(() => {
+        if (!alive() || this.state !== 'playing') return
+        try {
+          const t = howl.seek()
+          if (typeof t === 'number' && Number.isFinite(t)) this.position = t
+          if (!this.mediaDuration) this._syncDuration(howl)
+        } catch { /* 忽略读取异常 */ }
+      }, 250)
     },
 
-    /** 播放结束：按模式决定循环当前 / 下一首 */
+    /** 播完一首：按模式决定单曲重播 / 下一首；单曲循环遇错不反复重试 */
     _onEnded() {
-      if (this.mode === 'repeat') {
-        this.position = 0
-        this._start()
+      const entry = this.current
+      if (!entry) return
+      if (this.mode === 'one' && this._pinnedEntryId == null && !this._failedSet().has(entry.entryId)) {
+        this._start({ auto: true })
         return
       }
-      if (this.mode === 'shuffle' && this.queue.length > 1) {
-        let i = this.currentIndex
-        while (i === this.currentIndex) i = Math.floor(Math.random() * this.queue.length)
+      this._advance(+1, { auto: true })
+    },
+
+    /** 加载失败：标记本轮已失败；连续播放自动跳过，用户主动点播则停在错误态供重试/跳过 */
+    _handleFailure(err) {
+      const entry = this.current
+      if (entry) this._failedSet().add(entry.entryId)
+      const message = typeof err === 'string' && err !== 'no-source' ? err : (err?.message || '音源加载失败')
+      this._teardown()
+      this._auto = this._auto ?? false
+      this.errorMessage = message
+      this.state = 'error'
+      this.position = 0
+      this.mediaDuration = 0
+      if (this._auto) {
+        this._skipAfterFailure()
+      } else if (entry) {
+        this._notify(`《${entry.title}》加载失败，可重试或跳过`)
+      }
+    },
+
+    /** 自动续播时跳过失败/缺源条目；每项每轮最多尝试一次，全失败则停止 */
+    _skipAfterFailure() {
+      const n = this.queue.length
+      if (!n) { this._finish('no-playable'); return }
+      // 顺序播放只向后找，不回头（否则「正常+失败」会在末尾无限循环）
+      if (this.mode === 'order' && !this._pinnedEntryId) {
+        for (let i = this.currentIndex + 1; i < n; i++) {
+          const e = this.queue[i]
+          if (!hasSource(e) || this._failedSet().has(e.entryId)) continue
+          this.currentIndex = i
+          this._start({ auto: true })
+          return
+        }
+        this._finish('no-playable')
+        return
+      }
+      for (let step = 1; step < n; step++) {
+        const i = (this.currentIndex + step) % n
+        const e = this.queue[i]
+        if (!hasSource(e) || this._failedSet().has(e.entryId)) continue
         this.currentIndex = i
-        this._start()
+        this._start({ auto: true })
         return
       }
-      this.next()
+      this._finish('no-playable')
+    },
+
+    _finish(reason) {
+      this._teardown()
+      this._auto = false
+      this.state = 'ended'
+      this.endReason = reason
+      this.position = 0
+      this.mediaDuration = 0
+      this._pinnedEntryId = null
     },
 
     toggle() {
-      if (!this.current) return
-      if (this._howl) {
-        this.isPlaying ? this._howl.pause() : this._howl.play()
+      const entry = this.current
+      if (!entry) return
+      switch (this.state) {
+        case 'idle':
+        case 'ended':
+        case 'error': {
+          if (!hasSource(entry)) {
+            this._notify(`《${entry.title}》暂无试听音源，可查看详情里的 MV 或官方链接`)
+            return
+          }
+          this._failedSet().delete(entry.entryId)
+          this._clearUndo()
+          this._start()
+          return
+        }
+        case 'waiting':
+        case 'paused': {
+          if (!this._howl) { this._start(); return }
+          this.state = 'loading'
+          try { this._howl.play() } catch (e) { this._handleFailure(e) }
+          return
+        }
+        case 'playing': {
+          try { this._howl?.pause() } catch { /* 忽略 */ }
+          this.state = 'paused'
+          return
+        }
+        default:
+          return
       }
-      this._paused = this.isPlaying
-      this.isPlaying = !this.isPlaying
     },
 
-    /** 跳到百分比位置 */
+    /** 供 MV 载入等场景调用：暂停当前音频（保留位置） */
+    pause() {
+      if (this.state !== 'playing') return
+      try { this._howl?.pause() } catch { /* 忽略 */ }
+      this.state = 'paused'
+    },
+
+    /** 重新播放本轮队列（ended 态按钮） */
+    replay() {
+      if (!this.queue.length) return
+      this._resetFailed()
+      this._pinnedEntryId = null
+      this._clearUndo()
+      const start = this._findPlayableIndex(this.queue, 0, 1)
+      if (start < 0) {
+        this._finish('no-playable')
+        this._notify('暂无可试听歌曲')
+        return
+      }
+      this.currentIndex = start
+      this._start()
+    },
+
+    /** 用户点「重试」：清掉该条失败标记后重新加载 */
+    retry() {
+      const entry = this.current
+      if (!entry) return
+      this._failedSet().delete(entry.entryId)
+      this._clearUndo()
+      this._start()
+    },
+
+    /** 错误态点「跳过」：从下一条未失败的可播项继续，没有则停止 */
+    skip() {
+      if (!this.queue.length) return
+      const n = this.queue.length
+      for (let step = 1; step < n; step++) {
+        const i = (this.currentIndex + step) % n
+        if (hasSource(this.queue[i]) && !this._failedSet().has(this.queue[i].entryId)) {
+          this.currentIndex = i
+          this._start({ auto: true })
+          return
+        }
+      }
+      this._finish('no-playable')
+      this._notify('暂无可试听歌曲')
+    },
+
+    /** 跳到百分比位置（仅真实媒体时长可用且播放/暂停中） */
     seek(pct) {
-      const d = this.current?.duration || 0
-      if (!d) return
-      this.position = Math.max(0, Math.min(d, (pct / 100) * d))
-      if (this._howl) this._howl.seek(this.position)
+      if (!this.mediaDuration) return
+      if (this.state !== 'playing' && this.state !== 'paused') return
+      const pos = Math.max(0, Math.min(this.mediaDuration, (pct / 100) * this.mediaDuration))
+      this.position = pos
+      try { this._howl?.seek(pos) } catch { /* 忽略 */ }
     },
 
     setVolume(v) {
       this.volume = Math.max(0, Math.min(1, v))
       this.muted = false
-      localStorage.setItem(VOL_KEY, String(this.volume))
-      this._howl?.volume(this.volume)
+      try { localStorage.setItem(VOL_KEY, String(this.volume)) } catch { /* 忽略 */ }
+      try { this._howl?.volume(this.effectiveVolume) } catch { /* 忽略 */ }
     },
 
     toggleMute() {
       this.muted = !this.muted
-      this._howl?.volume(this.effectiveVolume)
+      try { this._howl?.volume(this.effectiveVolume) } catch { /* 忽略 */ }
     },
 
-    /** 顺序 → 单曲循环 → 随机 → 顺序 */
+    /** 顺序 → 列表循环 → 单曲循环 → 随机 → 顺序 */
     cycleMode() {
-      const order = ['order', 'repeat', 'shuffle']
-      this.mode = order[(order.indexOf(this.mode) + 1) % order.length]
-      localStorage.setItem(MODE_KEY, this.mode)
+      const i = MODES.indexOf(this.mode)
+      this.mode = MODES[(i + 1) % MODES.length]
+      try { localStorage.setItem(MODE_KEY, this.mode) } catch { /* 忽略 */ }
     },
 
-    next() { this._step(+1) },
+    next() { this._advance(+1, { manual: true }) },
+
     prev() {
       // 播放超过 3 秒时「上一首」先回到本曲开头（音乐播放器惯例）
-      if (this.position > 3) return this.seek(0)
-      this._step(-1)
+      if (this.current && this.position > 3 && (this.state === 'playing' || this.state === 'paused')) {
+        this.position = 0
+        try { this._howl?.seek(0) } catch { /* 忽略 */ }
+        return
+      }
+      this._advance(-1, { manual: true })
     },
 
-    _step(dir) {
+    _randomIndex() {
+      if (this.queue.length <= 1) return this.currentIndex
+      let i = this.currentIndex
+      while (i === this.currentIndex) i = Math.floor(Math.random() * this.queue.length)
+      return i
+    },
+
+    _advance(dir, { auto = false } = {}) {
       if (!this.queue.length) return
-      this.currentIndex = (this.currentIndex + dir + this.queue.length) % this.queue.length
-      this._start()
+      this._clearUndo()
+      const n = this.queue.length
+      let target = -1
+      // 手动指定的「下一首」在任何模式下都优先消费（单曲循环也先执行用户指定）
+      if (dir > 0 && this._pinnedEntryId != null) {
+        const pi = this.queue.findIndex((e) => e.entryId === this._pinnedEntryId)
+        this._pinnedEntryId = null
+        if (pi >= 0 && pi !== this.currentIndex) target = pi
+      }
+      if (target < 0) {
+        if (this.mode === 'shuffle') {
+          if (dir > 0) target = this._randomIndex()
+          else target = this.shuffleHistory?.length ? this.shuffleHistory.pop() : this._randomIndex()
+        } else if (this.mode === 'order') {
+          const raw = this.currentIndex + dir
+          if (raw >= n) { this._finish('finished'); return }
+          target = raw < 0 ? this.currentIndex : raw
+        } else {
+          target = (this.currentIndex + dir + n) % n
+        }
+      }
+      if (target === this.currentIndex) {
+        // 开头按上一首 / 单项队列：从头重播本曲
+        this._resetFailed()
+        this._start({ auto })
+        return
+      }
+      if (this.mode === 'shuffle' && dir > 0 && target !== this.currentIndex) {
+        const hist = Array.isArray(this.shuffleHistory) ? this.shuffleHistory : []
+        this.shuffleHistory = [...hist.slice(-30), this.currentIndex]
+      }
+      this.currentIndex = target
+      this._resetFailed()
+      this._start({ auto })
     },
 
     removeAt(i) {
-      this.queue.splice(i, 1)
-      if (i < this.currentIndex) this.currentIndex--
-      else if (i === this.currentIndex) this.queue.length ? this._start() : this.stop()
+      if (i < 0 || i >= this.queue.length) return
+      const wasCurrent = i === this.currentIndex
+      const [removed] = this.queue.splice(i, 1)
+      this._clearUndo()
+      if (removed && this._pinnedEntryId === removed.entryId) this._pinnedEntryId = null
+      if (!this.queue.length) { this.stop(); return }
+      if (i < this.currentIndex) { this.currentIndex -= 1; return }
+      if (!wasCurrent) return
+      // 移除当前项：优先续播后继项；移除的是末项 → 停止并保留其余条目
+      if (i < this.queue.length) {
+        this.currentIndex = i
+        this._resetFailed()
+        this._start({ auto: true })
+      } else {
+        this._teardown()
+        this._auto = false
+        this.currentIndex = this.queue.length - 1
+        this.state = 'idle'
+        this.position = 0
+        this.mediaDuration = 0
+        this._notify('已移除正在播放的末项，已停止播放')
+      }
     },
 
     stop() {
       this._teardown()
       this.queue = []
       this.currentIndex = -1
-      this.isPlaying = false
+      this.state = 'idle'
+      this.endReason = ''
+      this.errorMessage = ''
       this.position = 0
+      this.mediaDuration = 0
+      this.queueSource = ''
+      this.barCollapsed = false
+      this._resetFailed()
+      this._pinnedEntryId = null
+      this.shuffleHistory = []
+      this._clearUndo()
+      clearTimeout(this._noticeTimer)
+      this.notice = ''
+      this.noticeUndo = false
     },
 
+    /** 收起播放条：只是隐藏 UI，播放不中断 */
+    collapseBar() { this.barCollapsed = true },
+    expandBar() { this.barCollapsed = false },
+
     _teardown() {
-      this._howl?.unload()
+      this._reqId = (this._reqId || 0) + 1
+      try { this._howl?.unload() } catch { /* 忽略 */ }
       this._howl = null
-      clearInterval(this._timer)
       clearInterval(this._syncTimer)
-      this._timer = null
+      clearInterval(this._timer)
       this._syncTimer = null
+      this._timer = null
     },
   },
 })

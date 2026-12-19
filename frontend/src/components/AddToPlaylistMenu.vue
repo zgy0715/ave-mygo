@@ -16,6 +16,7 @@ import LoginGate from '@/components/LoginGate.vue'
 const props = defineProps({
   songId: { type: [Number, String], required: true },
   variant: { type: String, default: 'icon' },   // icon=列表行紧凑按钮 / button=详情页按钮
+  alwaysShow: { type: Boolean, default: false }, // 手机「更多」菜单内常驻显示（不依赖 hover）
 })
 const emit = defineEmits(['added'])
 
@@ -157,8 +158,8 @@ onBeforeUnmount(() => {
   <span ref="triggerEl" class="inline-flex">
     <button
       v-if="variant === 'icon'"
-      class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-faint opacity-0 transition group-hover:opacity-100 hover:bg-base hover:text-primary"
-      :class="open && 'opacity-100 !text-primary'"
+      class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-faint transition hover:bg-base hover:text-primary"
+      :class="[open && '!text-primary', !alwaysShow && 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100', alwaysShow && 'opacity-100']"
       aria-label="加入歌单"
       aria-haspopup="menu"
       :aria-expanded="open"
@@ -218,6 +219,6 @@ onBeforeUnmount(() => {
     <!-- 结果提示 -->
     <p v-if="msg" :style="msgStyle" class="whitespace-nowrap rounded bg-ink/85 px-2 py-1 text-[10px] text-white">{{ msg }}</p>
 
-    <LoginGate v-model:open="gateOpen" action="歌单" />
+    <LoginGate v-model:open="gateOpen" action="加入歌单" />
   </Teleport>
 </template>

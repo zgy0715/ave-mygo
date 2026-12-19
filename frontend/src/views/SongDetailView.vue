@@ -11,11 +11,13 @@ import { usePlayerStore } from '@/stores/player'
 import { useAuthStore } from '@/stores/auth'
 import { getSong, listSongs } from '@/api/song'
 import { parseMvUrl } from '@/utils/mv-url'
+import { formatDuration, hasSource } from '@/utils/playback'
 
 /**
- * 歌曲详情（需求 3.3）——真接口版。
- * GET /songs/{id} → SongDetail；同专辑曲目用 GET /songs?bandId= 客户端过滤。
- * 透明底问题同 CoverArt：tag 是后端逗号串 → 前端拆数组。
+ * 歌曲详情（需求 3.3）——真接口版（docs/22 P01/P02/N02/V02 修订）。
+ * - 手机端信息顺序：歌名 / 乐队 / 专辑 → 封面与主操作 → 资料与 MV
+ * - 试听按钮状态与底栏共用同一个播放器 store；完整曲长只用于资料区
+ * - 缺源曲目不提供「静音演示」，展示 MV 与官方平台入口
  */
 const route = useRoute()
 const router = useRouter()
@@ -30,6 +32,7 @@ const loading = ref(true)
 const errMsg = ref('')
 
 const tags = computed(() => (song.value?.tags || '').split(',').filter(Boolean))
+const hasAudio = computed(() => hasSource(song.value))
 
 const mv = computed(() => parseMvUrl(song.value?.mvUrl, song.value?.mvPlatform))
 const mvIsBangumi = computed(() => mv.value.isBangumi)
@@ -40,8 +43,25 @@ const mvLinkLabel = computed(() => {
   if (song.value?.mvPlatform === 'YOUTUBE') return '在 YouTube 观看 MV'
   return '在 B 站观看 MV'
 })
-// 时长格式化：空/0 显示「—」，避免出现 0:00
-const fmtDur = (sec) => (sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '—')
+// 时长格式化：空/0 显示「—」，避免出现 0:00（资料区展示的是完整曲长）
+const fmtDur = (sec) => (sec ? formatDuration(sec) : '—')
+
+/** 当前详情是否正对应播放器里的这一首 */
+const isCurrentSong = computed(() => !!song.value && player.current?.id === song.value.id)
+
+/** 试听主按钮文案：与底栏状态同步（P02） */
+const playBtnText = computed(() => {
+  if (!isCurrentSong.value) return '播放试听'
+  switch (player.state) {
+    case 'loading': return '加载中…'
+    case 'playing': return '暂停试听'
+    case 'paused': return '继续试听'
+    case 'waiting': return '点击继续试听'
+    case 'error': return '重试试听'
+    default: return '播放试听'
+  }
+})
+const playBtnBusy = computed(() => isCurrentSong.value && player.isLoading)
 
 // 乐队徽标：详情里只有 bandName，按前缀归一化（库里 'MyGO!!!!' / 'MyGO!!!!!' 两种写法都有）
 const BAND_THEME = {
@@ -61,6 +81,9 @@ async function load() {
   loading.value = true
   errMsg.value = ''
   sameAlbum.value = []   // 切歌时先清空，避免上一首的「同专辑」残留
+  // 切歌时卸载 MV，避免沿用上一首的 iframe
+  mvLoaded.value = false
+  mvNotice.value = ''
   try {
     song.value = await getSong(route.params.id)
     // 同专辑曲目：同乐队列表里滤出专辑相同者（数据量小，够用）
@@ -85,14 +108,15 @@ watch(() => route.params.id, (id, old) => {
 })
 
 function onPlay() {
-  // 听歌不设登录门槛（游客可试听，登录只影响购票/收藏等）
+  // 单曲试听（P04）：已在队列则定位，未入队插到当前项之后，不替换整条队列
+  if (!hasAudio.value) return
   player.play(song.value)
 }
 
 /** 载入 MV：先暂停底部播放器（B 站 iframe 无法被程序暂停，只能让播放器让路） */
 function loadMv() {
   if (player.isPlaying) {
-    player.toggle()
+    player.pause()
     mvNotice.value = '已暂停底部播放器，避免与 MV 声音重叠'
   } else {
     mvNotice.value = ''
@@ -116,32 +140,44 @@ watch(() => player.isPlaying, (playing) => {
     <div class="card p-4 text-sm text-red-500">{{ errMsg }} <button class="ml-2 underline" @click="load">重试</button></div>
   </div>
 
-  <div v-else-if="song" class="wrap py-8">
-    <PageBack label="返回歌曲库" fallback="/songs" />
+  <div v-else-if="song" class="wrap pb-8 pt-28 md:pt-8">
+    <PageBack label="歌曲库" fallback="/songs" />
 
-    <div class="grid gap-8 md:grid-cols-[280px_1fr]">
-      <!-- 左：封面 + 播放 -->
-      <div>
+    <div class="grid grid-cols-1 gap-8 md:grid-cols-[280px_1fr]">
+      <!-- A · 标题区（手机排第一；桌面放右栏顶部） -->
+      <div class="order-1 md:order-none md:col-start-2 md:row-start-1">
+        <span class="rounded px-2 py-0.5 text-xs font-medium" :style="{ background: band.soft, color: band.color }">{{ song.bandName }}</span>
+        <h1 class="serif mt-3 text-3xl font-semibold sm:text-4xl">{{ song.title }}</h1>
+        <p class="mt-2 text-dim">{{ song.albumName || '未收录单曲' }}</p>
+      </div>
+
+      <!-- B · 封面与主操作（手机排第二；桌面左栏占两行） -->
+      <div class="order-2 md:order-none md:col-start-1 md:row-span-2 md:row-start-1">
         <CoverArt :title="song.title" :band="band.slug" :cover-url="song.coverUrl || ''" class="aspect-square w-full shadow-md" rounded="rounded-xl" />
-        <button class="btn-primary mt-4 w-full" @click="onPlay">
-          ▶ {{ song.audioUrl ? '播放试听（30 秒）' : '播放（无试听·静音演示）' }}
+        <button
+          v-if="hasAudio"
+          class="btn-primary mt-4 w-full disabled:opacity-70"
+          :disabled="playBtnBusy"
+          @click="onPlay"
+        >
+          {{ playBtnText }}
         </button>
-        <!-- 加入播放列表：不打断当前播放 -->
+        <!-- 加入队列 / 下一首播放 / 加入歌单：统一文案 -->
         <div class="mt-2 flex flex-wrap items-center gap-2">
-          <button class="btn-ghost !px-2 !py-1.5 !text-xs" title="加入播放列表" @click="player.addToQueue(song)">＋ 加入列表</button>
-          <button class="btn-ghost !px-2 !py-1.5 !text-xs" title="插到当前播放之后" @click="player.addToQueue(song, true)">↳ 下一首</button>
+          <button class="btn-ghost !px-2 !py-1.5 !text-xs" title="加入队列（不打断当前播放）" @click="player.addToQueue(song)">＋ 加入队列</button>
+          <button class="btn-ghost !px-2 !py-1.5 !text-xs" title="下一首播放" @click="player.addToQueue(song, true)">↳ 下一首播放</button>
           <AddToPlaylistMenu :song-id="song.id" variant="button" />
         </div>
-        <p v-if="song.audioUrl" class="mt-2 text-center text-xs text-faint">
-          站内仅提供官方 30 秒试听片段（不托管完整音源）
+        <p v-if="hasAudio" class="mt-2 text-center text-xs text-faint">
+          站内仅提供官方试听片段（不托管完整音源，播放条按实际片段时长显示）
         </p>
         <p v-else class="mt-2 text-center text-xs text-faint">
-          该曲暂无官方试听外链，可观看 MV 或前往官方平台
+          该曲暂无官方试听外链，可观看下方 MV 或前往官方平台
         </p>
 
         <!-- 听全曲：有官方外链直达，否则引导到 MV / B 站搜索 -->
         <a v-if="song.streamUrl" :href="song.streamUrl" target="_blank" rel="noopener"
-           class="btn-ghost mt-2 w-full !py-1.5 !text-xs">收听完整版（官方平台）↗</a>
+           class="btn-ghost mt-2 w-full !py-1.5 !text-xs">收听完整版（前往官方平台）↗</a>
         <button v-else-if="mvEmbedUrl" class="btn-ghost mt-2 w-full !py-1.5 !text-xs" @click="loadMv">
           用下方 MV 听全曲 ↓
         </button>
@@ -152,19 +188,16 @@ watch(() => player.isPlaying, (playing) => {
         </a>
       </div>
 
-      <!-- 右：元信息 -->
-      <div>
-        <span class="rounded px-2 py-0.5 text-xs font-medium" :style="{ background: band.soft, color: band.color }">{{ song.bandName }}</span>
-        <h1 class="serif mt-3 text-3xl font-semibold sm:text-4xl">{{ song.title }}</h1>
-        <p class="mt-2 text-dim">{{ song.albumName || '未收录单曲' }}</p>
-        <div class="mt-3 flex items-center gap-2">
+      <!-- C · 资料与 MV（手机排第三；桌面右栏第二行） -->
+      <div class="order-3 md:order-none md:col-start-2 md:row-start-2">
+        <div class="flex items-center gap-2">
           <FavoriteButton type="SONG" :id="song.id" :size="16" />
           <span class="text-xs text-faint">收藏这首歌</span>
         </div>
 
         <dl class="mt-6 grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
           <div><dt class="text-faint">发行日期</dt><dd class="tabular mt-0.5 font-medium">{{ song.releaseDate }}</dd></div>
-          <div><dt class="text-faint">时长</dt><dd class="tabular mt-0.5 font-medium">{{ fmtDur(song.duration) }}</dd></div>
+          <div><dt class="text-faint">完整曲长</dt><dd class="tabular mt-0.5 font-medium">{{ fmtDur(song.duration) }}</dd></div>
           <div><dt class="text-faint">标签</dt><dd class="mt-0.5 font-medium">{{ tags.join(' / ') || '—' }}</dd></div>
         </dl>
 
@@ -218,7 +251,7 @@ watch(() => player.isPlaying, (playing) => {
               :href="`https://search.bilibili.com/all?keyword=${encodeURIComponent(song.title + ' ' + song.bandName)}`"
               target="_blank" rel="noopener" class="btn-ghost mt-3 inline-flex !py-1.5 !text-xs"
             >
-              在 B 站搜索「{{ song.title }}」↗
+              前往 B 站搜索「{{ song.title }}」↗
             </a>
           </div>
         </div>
