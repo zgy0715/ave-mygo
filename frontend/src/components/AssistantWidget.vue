@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { usePlayerStore } from '@/stores/player'
+import { useUiStore } from '@/stores/ui'
 import { chatV2, chatWithAssistant } from '@/api/assistant'
 import { agentConfirm } from '@/api/agent'
 import AssistantHeader from '@/components/assistant/AssistantHeader.vue'
@@ -24,6 +25,7 @@ const PERSONAS = [
 ]
 
 const player = usePlayerStore()
+const ui = useUiStore()
 const open = ref(false)
 const input = ref('')
 const maximized = ref(false)
@@ -309,8 +311,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- 悬浮球：播放条出现时上移避开进度条 -->
+  <!-- 悬浮球：播放条出现时上移避开进度条；队列抽屉打开时收起，避免遮挡移除按钮（M03） -->
   <button
+    v-if="!ui.queueOpen"
     class="fixed right-6 z-[60] flex h-14 w-14 cursor-pointer items-center justify-center rounded-full bg-primary text-white shadow-xl transition-all duration-300 hover:scale-105"
     :class="player.current && !player.barCollapsed ? 'bottom-24' : 'bottom-6'"
     :aria-expanded="open"

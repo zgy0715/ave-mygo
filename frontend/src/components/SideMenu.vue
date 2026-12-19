@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
 
 /**
  * 侧滑菜单（anontokyo 式）v4.2：
@@ -12,6 +13,7 @@ import { useAuthStore } from '@/stores/auth'
 const open = ref(false)
 const route = useRoute()
 const auth = useAuthStore()
+const ui = useUiStore()
 watch(() => route.fullPath, () => (open.value = false))
 
 const links = [
@@ -38,6 +40,7 @@ function logout() {
   <!-- 右缘页签：只留图标，干净利落 -->
   <button
     class="fixed right-0 top-0 z-50 flex h-16 w-12 cursor-pointer flex-col items-center justify-center bg-primary text-white transition-colors duration-300 hover:bg-primary-strong sm:w-14"
+    :class="ui.searchOpen && 'max-sm:hidden'"
     :aria-expanded="open"
     aria-label="菜单开关"
     @click="open = !open"
@@ -76,7 +79,7 @@ function logout() {
           <button class="micro !text-white/70 transition hover:!text-white" @click="logout">退出 LOGOUT</button>
         </template>
         <template v-else>
-          <p class="micro !text-white/60">MEMBER — 登录后可听歌购票</p>
+          <p class="micro !text-white/60">游客可试听 · 登录后可收藏和购票</p>
           <RouterLink to="/login?mode=register" class="rounded-md bg-white px-4 py-2 text-sm font-semibold text-primary transition hover:bg-white/90">
             登录 / 注册
           </RouterLink>

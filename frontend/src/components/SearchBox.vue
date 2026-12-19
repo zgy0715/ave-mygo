@@ -1,22 +1,29 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { searchAll } from '@/api/search'
-import { slugByBandId } from '@/utils/band'
+import { useUiStore } from '@/stores/ui'
 
 /**
- * 顶栏全局搜索：
- * - 桌面：图标 → 展开输入框；移动端：点图标后整行展开
- * - 300ms 防抖；请求带序号，丢弃过期响应（打字快时不乱序）
- * - 下拉分「歌曲 / 演出」两组，↑↓ 选择、Enter 跳转、Esc 关闭
- * - 底部「查看全部结果 →」→ /songs?keyword=xxx
+ * 顶栏全局搜索（docs/22 M02 修订）：
+ * - 展开状态放进 ui store：窄屏展开时隐藏 Logo / 登录入口 / 右缘菜单页签，搜索独占顶栏，保留关闭键
+ * - 输入变化立即进入等待查询状态（不再先闪一下「没找到」）；只有最新请求成功且为空才显示无结果
+ * - 失败展示重试；请求带序号丢弃过期响应；↑↓ 选择、Enter 跳转、Esc 关闭
  */
 const router = useRouter()
-const open = ref(false)
+const route = useRoute()
+const ui = useUiStore()
+
+const open = computed({
+  get: () => ui.searchOpen,
+  set: (v) => ui.setSearchOpen(v),
+})
 const keyword = ref('')
 const songs = ref([])
 const events = ref([])
 const loading = ref(false)
+const error = ref('')
+const resultQuery = ref('')       // 当前结果/错误对应的关键词
 const active = ref(-1)
 const boxEl = ref(null)
 const inputEl = ref(null)
@@ -24,8 +31,11 @@ const inputEl = ref(null)
 let timer = null
 let seq = 0
 
+const trimmed = computed(() => keyword.value.trim())
 const hasResult = computed(() => songs.value.length > 0 || events.value.length > 0)
-const showPanel = computed(() => open.value && keyword.value.trim().length > 0)
+const showPanel = computed(() => open.value && trimmed.value.length > 0)
+/** 仅当「最新请求成功且为空」才算无结果 */
+const showEmpty = computed(() => !loading.value && !error.value && resultQuery.value === trimmed.value && !hasResult.value)
 
 /** 扁平化用于键盘导航：先歌曲后演出 */
 const flat = computed(() => [
@@ -34,27 +44,53 @@ const flat = computed(() => [
 ])
 
 async function runSearch() {
-  const q = keyword.value.trim()
-  if (!q) { songs.value = []; events.value = []; return }
+  const q = trimmed.value
+  if (!q) { resetResults(); return }
   const my = ++seq
   loading.value = true
+  error.value = ''
   try {
     const data = await searchAll(q, 5)
     if (my !== seq) return
     songs.value = data.songs || []
     events.value = data.events || []
+    resultQuery.value = q
     active.value = flat.value.length ? 0 : -1
   } catch {
-    if (my === seq) { songs.value = []; events.value = [] }
+    if (my !== seq) return
+    songs.value = []
+    events.value = []
+    resultQuery.value = q
+    error.value = '搜索失败，请检查网络后重试'
+    active.value = -1
   } finally {
     if (my === seq) loading.value = false
   }
 }
 
+function resetResults() {
+  seq++
+  songs.value = []
+  events.value = []
+  active.value = -1
+  error.value = ''
+  loading.value = false
+  resultQuery.value = ''
+}
+
 function onInput() {
   clearTimeout(timer)
   active.value = -1
+  error.value = ''
+  if (!trimmed.value) { resetResults(); return }
+  // 立即进入等待态：避免沿用旧结果/直接闪「没找到」
+  loading.value = true
   timer = setTimeout(runSearch, 300)
+}
+
+function retry() {
+  clearTimeout(timer)
+  runSearch()
 }
 
 function toggle() {
@@ -65,10 +101,8 @@ function toggle() {
 
 function reset() {
   keyword.value = ''
-  songs.value = []
-  events.value = []
-  active.value = -1
   clearTimeout(timer)
+  resetResults()
 }
 
 function go(to) {
@@ -78,7 +112,8 @@ function go(to) {
 }
 
 function viewAll() {
-  const q = keyword.value.trim()
+  const q = trimmed.value
+  if (!q) return
   go(`/songs?keyword=${encodeURIComponent(q)}`)
 }
 
@@ -94,8 +129,8 @@ function onKeydown(e) {
   } else if (e.key === 'Enter') {
     e.preventDefault()
     const item = flat.value[active.value]
-    if (item) go(item.to)
-    else if (keyword.value.trim()) viewAll()
+    if (item && resultQuery.value === trimmed.value) go(item.to)
+    else if (trimmed.value) viewAll()
   }
 }
 
@@ -103,10 +138,16 @@ function onKeydown(e) {
 function onDocDown(e) {
   if (open.value && boxEl.value && !boxEl.value.contains(e.target)) { open.value = false; reset() }
 }
+// 路由跳转后收起（例如点下拉结果/查看全部）
+watch(() => route.fullPath, () => {
+  if (open.value) { open.value = false; reset() }
+})
+
 onMounted(() => document.addEventListener('pointerdown', onDocDown))
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocDown)
   clearTimeout(timer)
+  ui.setSearchOpen(false)
 })
 
 const songActive = (i) => active.value === i
@@ -114,9 +155,9 @@ const eventActive = (i) => active.value === songs.value.length + i
 </script>
 
 <template>
-  <div ref="boxEl" class="relative">
+  <div ref="boxEl" class="relative" :class="open && 'min-w-0 flex-1 sm:flex-none'">
     <!-- 触发：图标 + 可选输入框 -->
-    <div class="flex items-center" :class="open ? 'w-[min(22rem,60vw)]' : ''">
+    <div class="flex items-center" :class="open ? 'w-full sm:w-[min(22rem,60vw)]' : ''">
       <button
         class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-dim transition hover:bg-base hover:text-ink"
         :aria-label="open ? '关闭搜索' : '搜索'"
@@ -134,8 +175,9 @@ const eventActive = (i) => active.value === songs.value.length + i
         ref="inputEl"
         v-model="keyword"
         type="search"
-        class="ml-1 h-9 w-full rounded-full border border-line bg-surface px-3 text-sm outline-none transition focus:border-primary"
+        class="ml-1 h-9 min-w-0 flex-1 rounded-full border border-line bg-surface px-3 text-sm outline-none transition focus:border-primary sm:w-full"
         placeholder="搜索歌曲 / 演出…"
+        aria-label="全局搜索歌曲或演出"
         @input="onInput"
         @keydown="onKeydown"
       >
@@ -146,7 +188,12 @@ const eventActive = (i) => active.value === songs.value.length + i
       v-if="showPanel"
       class="absolute right-0 top-full z-40 mt-2 w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
     >
-      <p v-if="loading" class="px-4 py-5 text-center text-xs text-faint">搜索中…</p>
+      <p v-if="loading" class="px-4 py-5 text-center text-xs text-faint" role="status">搜索中…</p>
+
+      <div v-else-if="error" class="px-4 py-5 text-center text-xs text-red-500">
+        {{ error }}
+        <button class="ml-2 cursor-pointer font-medium text-primary underline underline-offset-2" @click="retry">重试</button>
+      </div>
 
       <template v-else-if="hasResult">
         <ul class="max-h-80 overflow-y-auto">
@@ -199,9 +246,11 @@ const eventActive = (i) => active.value === songs.value.length + i
         </button>
       </template>
 
-      <p v-else class="px-4 py-6 text-center text-xs text-faint">
+      <p v-else-if="showEmpty" class="px-4 py-6 text-center text-xs text-faint">
         没找到「{{ keyword }}」，试试乐队名或日文原名
       </p>
+
+      <p v-else class="px-4 py-5 text-center text-xs text-faint" role="status">搜索中…</p>
     </div>
   </div>
 </template>

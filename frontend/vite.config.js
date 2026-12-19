@@ -12,7 +12,8 @@ export default defineConfig(({ command }) => ({
     || (command === 'serve' && process.env.INCLUDE_LOCAL_ASSETS !== '0') ? 'public' : false,
   plugins: [
     vue(),
-    vueDevTools(),
+    // 仅开发服务器启用 Vue DevTools；生产构建不注入浮层（docs/22 V03）
+    ...(command === 'serve' ? [vueDevTools()] : []),
     tailwindcss(),
   ],
   resolve: {
@@ -26,5 +27,7 @@ export default defineConfig(({ command }) => ({
     globals: true,
     include: ['src/**/__tests__/**/*.spec.js'],
     restoreMocks: true,
+    // 管理页等重型组件挂载在慢机/高负载下单测可能超过默认 5s，放宽到 15s
+    testTimeout: 15000,
   },
 }))

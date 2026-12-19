@@ -176,4 +176,17 @@ describe('AssistantWidget（v2 单链路）', () => {
     await flushPromises()
     expect(w.find('[role="dialog"]').exists()).toBe(false)
   })
+
+  it('播放队列抽屉打开时收起悬浮球，关闭后恢复（M03）', async () => {
+    const w = await mountWidget()
+    const { useUiStore } = await import('@/stores/ui')
+    const ui = useUiStore()
+    expect(w.find('button[aria-label*="AI 助手"]').exists()).toBe(true)
+    ui.setQueueOpen(true)
+    await w.vm.$nextTick()
+    expect(w.find('button[aria-label*="AI 助手"]').exists()).toBe(false)
+    ui.setQueueOpen(false)
+    await w.vm.$nextTick()
+    expect(w.find('button[aria-label*="AI 助手"]').exists()).toBe(true)
+  })
 })

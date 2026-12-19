@@ -215,6 +215,17 @@ const gradientOf = (slug) =>
       <p class="mono mt-4 text-sm tracking-[0.45em] v-reveal" :class="videoActive ? 'text-white/75' : 'text-dim'" v-reveal="240">
         MYGO!!!!! ✳ AVE MUJICA
       </p>
+      <!-- V01：首屏直接给出曲库入口（游客也能试听） -->
+      <RouterLink
+        to="/songs"
+        class="mt-7 inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-medium backdrop-blur transition"
+        :class="videoActive
+          ? 'border-white/45 bg-white/15 text-white hover:bg-white/25'
+          : 'border-line bg-surface text-ink hover:border-primary hover:text-primary'"
+      >
+        进入曲库
+        <span aria-hidden="true">→</span>
+      </RouterLink>
     </div>
 
     <!-- MV 切换 chips：桌面右下情报带上方；窄屏移到右上（避开底部演出信息与右下 AI 悬浮球），点了才加载视频 -->

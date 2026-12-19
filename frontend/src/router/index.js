@@ -28,21 +28,18 @@ const routes = [
  * - 用户一旦滚轮/触摸，立刻放弃恢复，不抢方向盘
  */
 const scrollMemo = new Map()
-let isPopNavigation = false
-let pendingRestoreTop = null
+let pendingRestorePop = false
 
-// 后退/前进的标志：popstate 先于路由回调触发
-window.addEventListener('popstate', () => { isPopNavigation = true })
+/** 后退/前进时浏览器已把地址栏改成目标地址；push/replace 导航时地址栏仍是旧地址 */
+function locationIs(fullPath) {
+  return window.location.pathname + window.location.search + window.location.hash === fullPath
+}
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
-  scrollBehavior(to, from, savedPosition) {
-    // 只有真的后退/前进才记录位置；新导航一律清空，避免遗留值污染下一次落位
-    pendingRestoreTop = isPopNavigation ? (savedPosition?.top ?? null) : null
-    if (savedPosition) return savedPosition
-    return { top: 0 }
-  },
+  // 滚动统一由 afterEach + restoreScroll 接管（返回恢复 / 新导航回顶）
+  scrollBehavior() { return false },
 })
 
 let cancelRestore = null
@@ -80,9 +77,10 @@ function restoreScroll(target) {
   requestAnimationFrame(tick)
 }
 
-// 离开前记录滚动位置（返回时用它还原，不依赖 vue-router savedPosition 的时序）
+// 离开前记录滚动位置；并标记本次是否为后退/前进（popstate 先改地址栏，再跑路由守卫）
 router.beforeEach((to, from) => {
   if (from.name && from.fullPath !== to.fullPath) scrollMemo.set(from.fullPath, window.scrollY)
+  pendingRestorePop = !!(from.name && from.fullPath !== to.fullPath && locationIs(to.fullPath))
 })
 
 // 登录守卫：无 token 跳 /login 并带 redirect，登录成功后回原页
@@ -101,18 +99,13 @@ router.beforeEach((to) => {
 router.afterEach((to) => {
   document.title = to.meta.title ? `${to.meta.title} — BanG Dream! / LIVE` : 'BanG Dream! / LIVE'
 
-  const pop = isPopNavigation
-  isPopNavigation = false
-  const saved = pendingRestoreTop
-  pendingRestoreTop = null
-
+  const pop = pendingRestorePop
+  pendingRestorePop = false
   if (pop) {
-    // 后退/前进：优先自己的缓存，其次路由给的位置
-    restoreScroll(scrollMemo.get(to.fullPath) ?? saved ?? 0)
+    // 后退/前进：用离开时记下的滚动位置恢复
+    restoreScroll(scrollMemo.get(to.fullPath) ?? 0)
   } else {
-    // 新导航：无条件回顶部。
-    // 注意不能用 saved/pendingRestoreTop —— afterEach 常早于 scrollBehavior 执行，
-    // 读到的可能是上一次后退恢复的遗留值，会把新页面甩到最底部。
+    // 新导航：无条件回顶部（不能用任何遗留的后退位置，否则会把新页面甩到别处）
     restoreScroll(0)
   }
 })
