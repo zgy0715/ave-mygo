@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { MODE_LABELS, usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
@@ -27,7 +27,82 @@ const showQueue = computed({
 })
 watch(() => player.current, (c) => { if (!c) ui.setQueueOpen(false) })
 watch(() => player.barCollapsed, (v) => { if (v) ui.setQueueOpen(false) })
-onBeforeUnmount(() => ui.setQueueOpen(false))
+
+/* ===== 系统媒体控制（Media Session，支持的设备/浏览器生效） ===== */
+function syncMediaSession() {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  try {
+    const s = navigator.mediaSession
+    const c = player.current
+    if (!c) { s.metadata = null; s.playbackState = 'none'; return }
+    let artwork = []
+    try { if (c.coverUrl) artwork = [{ src: new URL(c.coverUrl, window.location.href).href, sizes: '512x512' }] } catch { artwork = [] }
+    if (typeof window.MediaMetadata !== 'function') return
+    s.metadata = new window.MediaMetadata({
+      title: c.title || '', artist: c.bandName || '', album: c.albumName || '', artwork,
+    })
+    s.playbackState = player.isPlaying ? 'playing' : player.isPaused || player.isLoading || player.isWaiting ? 'paused' : 'none'
+  } catch { /* 忽略 */ }
+}
+function bindMediaActions() {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  const s = navigator.mediaSession
+  const set = (action, fn) => { try { s.setActionHandler(action, fn) } catch { /* 该动作不支持 */ } }
+  const nudge = (delta) => {
+    if (!player.canSeek) return
+    player.seek(Math.max(0, Math.min(100, player.progressPct + (delta / player.mediaDuration) * 100)))
+  }
+  set('play', () => { if (!player.isPlaying) player.toggle() })
+  set('pause', () => player.pause())
+  set('previoustrack', () => player.prev())
+  set('nexttrack', () => player.next())
+  set('seekbackward', () => nudge(-5))
+  set('seekforward', () => nudge(5))
+  set('seekto', (d) => {
+    if (d && Number.isFinite(d.seekTime) && player.mediaDuration) player.seek((d.seekTime / player.mediaDuration) * 100)
+  })
+}
+watch(() => [player.current?.entryId, player.current?.id, player.state], syncMediaSession, { immediate: true })
+
+/* ===== 桌面键盘快捷键（docs/22 阶段 C）：空白暂停 / ←→ 快退进 5s / Shift+←→ 切歌 / M 静音 ===== */
+function isInteractive(el) {
+  if (!el) return false
+  const tag = (el.tagName || '').toLowerCase()
+  return ['input', 'textarea', 'select', 'button', 'a'].includes(tag) || el.isContentEditable
+}
+function onGlobalKey(e) {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+  if (isInteractive(e.target)) return
+  if (document.querySelector('[role="dialog"]')) return
+  if (e.code === 'Space') {
+    if (!player.current) return
+    e.preventDefault()
+    player.toggle()
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (!player.current) return
+    if (e.shiftKey) {
+      e.preventDefault()
+      player[e.key === 'ArrowLeft' ? 'prev' : 'next']()
+    } else if (player.canSeek) {
+      e.preventDefault()
+      const step = (5 / player.mediaDuration) * 100
+      player.seek(Math.max(0, Math.min(100, player.progressPct + (e.key === 'ArrowLeft' ? -step : step))))
+    }
+  } else if (e.key === 'm' || e.key === 'M') {
+    if (!player.current) return
+    e.preventDefault()
+    player.toggleMute()
+  }
+}
+
+onMounted(() => {
+  bindMediaActions()
+  window.addEventListener('keydown', onGlobalKey)
+})
+onBeforeUnmount(() => {
+  ui.setQueueOpen(false)
+  window.removeEventListener('keydown', onGlobalKey)
+})
 
 function clearQueue() {
   ui.setQueueOpen(false)
@@ -350,6 +425,16 @@ function onVolUp(e) {
               </div>
               <span class="tabular w-6 shrink-0 text-[10px] text-faint">{{ Math.round((player.muted ? 0 : player.volume) * 100) }}</span>
             </div>
+
+            <!-- 全屏播放页 -->
+            <RouterLink
+              to="/player"
+              class="flex h-9 w-9 items-center justify-center rounded-full text-dim transition hover:bg-base hover:text-ink sm:h-8 sm:w-8"
+              aria-label="全屏播放页"
+              title="全屏播放页"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3" /></svg>
+            </RouterLink>
 
             <!-- 队列 -->
             <button

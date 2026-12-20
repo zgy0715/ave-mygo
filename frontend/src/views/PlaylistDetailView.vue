@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import PageBack from '@/components/PageBack.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import SongRow from '@/components/SongRow.vue'
-import { getPlaylist, removeSongFromPlaylist } from '@/api/playlist'
+import { getPlaylist, removeSongFromPlaylist, reorderPlaylist } from '@/api/playlist'
 import { usePlaylistStore } from '@/stores/playlists'
 import { usePlayerStore } from '@/stores/player'
 import { hasSource } from '@/utils/playback'
@@ -19,6 +19,8 @@ const detail = ref(null)
 const loading = ref(true)
 const errMsg = ref('')
 const acting = ref(0)      // 正在移除的 songId（防连点）
+const moving = ref(false)   // 正在保存排序
+const sortErr = ref('')
 
 async function load() {
   loading.value = true
@@ -57,6 +59,26 @@ function playOne(index) {
   }
 }
 
+/** 上移/下移曲目：提交完整新顺序，服务端落库 sort（刷新后仍生效） */
+async function moveSong(index, dir) {
+  if (moving.value) return
+  const target = index + dir
+  if (target < 0 || target >= songs.value.length) return
+  const ids = songs.value.map((x) => x.id)
+  const [moved] = ids.splice(index, 1)
+  ids.splice(target, 0, moved)
+  moving.value = true
+  sortErr.value = ''
+  try {
+    detail.value = await reorderPlaylist(detail.value.id, ids)
+    store.patchSummary(detail.value)
+  } catch (e) {
+    sortErr.value = e.message || '排序保存失败'
+  } finally {
+    moving.value = false
+  }
+}
+
 async function removeSong(s) {
   if (acting.value) return
   acting.value = s.id
@@ -88,7 +110,8 @@ async function removeSong(s) {
         <div class="min-w-0">
           <h1 class="serif truncate text-2xl font-semibold sm:text-3xl">{{ detail.name }}</h1>
           <p v-if="detail.description" class="mt-1 text-sm text-dim">{{ detail.description }}</p>
-          <p class="mt-1 text-xs text-faint">{{ songs.length }} 首</p>
+          <p class="mt-1 text-xs text-faint">{{ songs.length }} 首 · 可用 ↑↓ 或「更多」里的上移/下移调整曲序</p>
+          <p v-if="sortErr" class="mt-1 text-xs text-red-500">{{ sortErr }}</p>
         </div>
         <div class="flex gap-2">
           <button class="btn-primary !px-4 !py-2 !text-xs" :disabled="!songs.length" title="用这张歌单替换当前播放队列" @click="playAll">▶ 播放全部</button>
@@ -104,8 +127,11 @@ async function removeSong(s) {
           :song="s"
           :subtitle="`${s.albumName || '未收录单曲'} · ${s.bandName || ''}`"
           removable
+          sortable
           @play="playOne(i)"
           @remove="removeSong(s)"
+          @up="moveSong(i, -1)"
+          @down="moveSong(i, 1)"
         />
       </div>
 

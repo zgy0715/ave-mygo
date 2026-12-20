@@ -5,7 +5,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import SongDetailView from '@/views/SongDetailView.vue'
 
 const { getSong } = vi.hoisted(() => ({ getSong: vi.fn() }))
-vi.mock('@/api/song', () => ({ getSong, listSongs: vi.fn() }))
+vi.mock('@/api/song', () => ({ getSong, listSongs: vi.fn(), getRecommendations: vi.fn(async () => ({ items: [] })) }))
+vi.mock('@/api/event', () => ({ getSongLive: vi.fn(async () => []) }))
 
 let wrapper
 afterEach(() => wrapper?.unmount())

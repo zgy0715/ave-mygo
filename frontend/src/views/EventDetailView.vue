@@ -15,6 +15,7 @@ import { parseMvUrl } from '@/utils/mv-url'
 import { getEvent, getSetlist } from '@/api/event'
 import { listBands } from '@/api/song'
 import { createOrder, payOrder, cancelOrder, myOrders } from '@/api/order'
+import { createPlaylistFromSetlist } from '@/api/playlist'
 
 /**
  * 演出详情（需求 3.4，购票最重页）——真接口版。
@@ -40,6 +41,10 @@ const boughtBySession = ref({})     // sessionId → 该用户已购张数（限
 const orderExpired = ref(false)     // 倒计时归零：弹窗切"已超时"态
 const setlist = ref([])             // 当前场次歌单
 const hasPlayableSetlist = computed(() => setlist.value.some((item) => hasSource(item)))
+const savingSetlist = ref(false)
+const saveResult = ref(null)        // { playlist, addedCount, skippedDuplicateCount, unavailableCount }
+const saveErr = ref('')
+const setlistGateOpen = ref(false)
 const ordering = ref(false)
 const buyErr = ref('')
 
@@ -88,7 +93,11 @@ async function load() {
     event.value = data
     // 刷新时保留用户当前选中的场次（支付后重查余票不应把用户弹回第一场）
     const prev = activeSessionId.value
-    activeSessionId.value = data.sessions.some((s) => s.id === prev) ? prev : (data.sessions[0]?.id ?? null)
+    const wanted = Number(route.query?.session)
+    const hasWanted = wanted && data.sessions.some((s) => s.id === wanted)
+    activeSessionId.value = hasWanted
+      ? wanted
+      : (data.sessions.some((s) => s.id === prev) ? prev : (data.sessions[0]?.id ?? null))
     loadReminderState()
     bandSlug.value = bands.find((b) => b.name === data.bandName)?.slug || 'mygo'
     loadSetlist()
@@ -147,8 +156,34 @@ async function loadSetlist() {
 
 // 切场次 → 歌单跟随
 function pickSession(id) {
+  if (activeSessionId.value === id) return
   activeSessionId.value = id
+  saveResult.value = null
+  saveErr.value = ''
   loadSetlist()
+}
+
+// 从歌曲详情的「演出现场」带 ?session= 进来（组件复用时要跟着切场次）
+watch(() => route.query?.session, (v) => {
+  const id = Number(v)
+  if (!id || !event.value?.sessions?.some((s) => s.id === id)) return
+  if (activeSessionId.value !== id) pickSession(id)
+})
+
+/** 把本场曲表保存为我的歌单（去重；返回跳过重复/不可用数量并就地提示） */
+async function saveSetlist() {
+  if (savingSetlist.value || !setlist.value.length || !session.value) return
+  if (!auth.isLogin) { setlistGateOpen.value = true; return }
+  savingSetlist.value = true
+  saveErr.value = ''
+  saveResult.value = null
+  try {
+    saveResult.value = await createPlaylistFromSetlist(session.value.id)
+  } catch (e) {
+    saveErr.value = e.message || '保存失败'
+  } finally {
+    savingSetlist.value = false
+  }
 }
 
 /** 仅放行 http(s) 外链（后台字段不可信，防 javascript: 等协议注入） */
@@ -329,14 +364,24 @@ onBeforeUnmount(() => clearInterval(timer))
           <p class="micro-accent mb-1.5">SETLIST — {{ session?.name }}</p>
           <h2 class="serif text-2xl font-semibold">本场歌单</h2>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-2 sm:gap-3">
           <p class="micro">{{ setlist.length }} SONGS</p>
           <button class="btn-primary !px-3 !py-2 !text-xs" :disabled="!hasPlayableSetlist" @click="playSetlist">
             按本场曲序试听
           </button>
+          <button class="btn-ghost !px-3 !py-2 !text-xs" :disabled="savingSetlist" title="把本场曲序保存为我的歌单（重复曲目会去重）" @click="saveSetlist">
+            {{ savingSetlist ? '保存中…' : '保存为歌单' }}
+          </button>
         </div>
       </div>
       <p class="mb-3 text-xs text-dim">播放使用官方试听片段，不是现场录音；缺少试听音源的曲目会保留在队列并自动跳过。</p>
+      <p v-if="saveErr" class="mb-3 text-xs text-red-500">
+        {{ saveErr }} <button class="ml-1 underline" @click="saveSetlist">重试</button>
+      </p>
+      <p v-if="saveResult" class="mb-3 text-xs text-green-700" role="status">
+        已保存到歌单《{{ saveResult.playlist.name }}》：{{ saveResult.addedCount }} 首<template v-if="saveResult.skippedDuplicateCount">（跳过重复 {{ saveResult.skippedDuplicateCount }} 首）</template><template v-if="saveResult.unavailableCount">（不可用 {{ saveResult.unavailableCount }} 首未收录）</template>
+        · <RouterLink :to="`/playlists/${saveResult.playlist.id}`" class="underline">去歌单查看 →</RouterLink>
+      </p>
       <ul class="card divide-y divide-line overflow-hidden">
         <li v-for="item in setlist" :key="item.orderNo" class="flex items-center gap-3 p-3 transition hover:bg-elevated sm:px-4">
           <span class="mono w-8 text-xs" :class="item.encore ? 'text-live' : 'text-faint'">
@@ -464,4 +509,5 @@ onBeforeUnmount(() => clearInterval(timer))
 
   <!-- 游客购票引导 -->
   <LoginGate v-model:open="gateOpen" action="购票" />
+  <LoginGate v-model:open="setlistGateOpen" action="保存为歌单" />
 </template>

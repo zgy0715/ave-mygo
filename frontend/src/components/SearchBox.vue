@@ -21,6 +21,8 @@ const open = computed({
 const keyword = ref('')
 const songs = ref([])
 const events = ref([])
+const albums = ref([])
+const bands = ref([])
 const loading = ref(false)
 const error = ref('')
 const resultQuery = ref('')       // 当前结果/错误对应的关键词
@@ -32,16 +34,21 @@ let timer = null
 let seq = 0
 
 const trimmed = computed(() => keyword.value.trim())
-const hasResult = computed(() => songs.value.length > 0 || events.value.length > 0)
+const hasResult = computed(() => songs.value.length > 0 || events.value.length > 0 || albums.value.length > 0 || bands.value.length > 0)
 const showPanel = computed(() => open.value && trimmed.value.length > 0)
 /** 仅当「最新请求成功且为空」才算无结果 */
 const showEmpty = computed(() => !loading.value && !error.value && resultQuery.value === trimmed.value && !hasResult.value)
 
-/** 扁平化用于键盘导航：先歌曲后演出 */
+/** 扁平化用于键盘导航：歌曲 → 乐队 → 专辑 → 演出 */
 const flat = computed(() => [
   ...songs.value.map((s) => ({ type: 'song', id: s.id, to: `/songs/${s.id}` })),
+  ...bands.value.map((b) => ({ type: 'band', id: b.id, to: `/bands/${b.id}` })),
+  ...albums.value.map((a) => ({ type: 'album', id: a.id, to: `/albums/${a.id}` })),
   ...events.value.map((e) => ({ type: 'event', id: e.id, to: `/events/${e.id}` })),
 ])
+const bandOffset = computed(() => songs.value.length)
+const albumOffset = computed(() => songs.value.length + bands.value.length)
+const eventOffset = computed(() => songs.value.length + bands.value.length + albums.value.length)
 
 async function runSearch() {
   const q = trimmed.value
@@ -54,12 +61,16 @@ async function runSearch() {
     if (my !== seq) return
     songs.value = data.songs || []
     events.value = data.events || []
+    albums.value = data.albums || []
+    bands.value = data.bands || []
     resultQuery.value = q
     active.value = flat.value.length ? 0 : -1
   } catch {
     if (my !== seq) return
     songs.value = []
     events.value = []
+    albums.value = []
+    bands.value = []
     resultQuery.value = q
     error.value = '搜索失败，请检查网络后重试'
     active.value = -1
@@ -72,6 +83,8 @@ function resetResults() {
   seq++
   songs.value = []
   events.value = []
+  albums.value = []
+  bands.value = []
   active.value = -1
   error.value = ''
   loading.value = false
@@ -151,7 +164,9 @@ onBeforeUnmount(() => {
 })
 
 const songActive = (i) => active.value === i
-const eventActive = (i) => active.value === songs.value.length + i
+const bandActive = (i) => active.value === bandOffset.value + i
+const albumActive = (i) => active.value === albumOffset.value + i
+const eventActive = (i) => active.value === eventOffset.value + i
 </script>
 
 <template>
@@ -219,6 +234,48 @@ const eventActive = (i) => active.value === songs.value.length + i
             </button>
           </li>
 
+          <!-- 乐队组 -->
+          <li v-if="bands.length">
+            <p class="micro bg-base/50 px-4 py-1.5 !text-[9px]">乐队</p>
+            <button
+              v-for="(b, i) in bands"
+              :key="`b-${b.id}`"
+              class="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left transition"
+              :class="bandActive(i) ? 'bg-base' : 'hover:bg-base/60'"
+              @mouseenter="active = bandOffset + i"
+              @click="go(`/bands/${b.id}`)"
+            >
+              <span class="h-8 w-8 shrink-0 overflow-hidden rounded" :style="{ background: 'linear-gradient(135deg,#2c7da0,#6b4fa3)' }">
+                <img v-if="b.logoUrl" :src="b.logoUrl" class="h-full w-full object-cover" :alt="b.name" loading="lazy">
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm">{{ b.name }}</span>
+                <span class="block truncate text-[11px] text-faint">乐队主页 · {{ b.slug }}</span>
+              </span>
+            </button>
+          </li>
+
+          <!-- 专辑组 -->
+          <li v-if="albums.length">
+            <p class="micro bg-base/50 px-4 py-1.5 !text-[9px]">专辑</p>
+            <button
+              v-for="(a, i) in albums"
+              :key="`al-${a.id}`"
+              class="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left transition"
+              :class="albumActive(i) ? 'bg-base' : 'hover:bg-base/60'"
+              @mouseenter="active = albumOffset + i"
+              @click="go(`/albums/${a.id}`)"
+            >
+              <span class="h-8 w-8 shrink-0 overflow-hidden rounded" :style="{ background: 'linear-gradient(135deg,#4a5568,#86a397)' }">
+                <img v-if="a.coverUrl" :src="a.coverUrl" class="h-full w-full object-cover" :alt="a.name" loading="lazy">
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm">{{ a.name }}</span>
+                <span class="block truncate text-[11px] text-faint">{{ a.bandName }} · {{ a.type || 'ALBUM' }}<template v-if="a.releaseDate"> · {{ a.releaseDate }}</template></span>
+              </span>
+            </button>
+          </li>
+
           <!-- 演出组 -->
           <li v-if="events.length">
             <p class="micro bg-base/50 px-4 py-1.5 !text-[9px]">演出</p>
@@ -227,7 +284,7 @@ const eventActive = (i) => active.value === songs.value.length + i
               :key="`e-${e.id}`"
               class="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left transition"
               :class="eventActive(i) ? 'bg-base' : 'hover:bg-base/60'"
-              @mouseenter="active = songs.length + i"
+              @mouseenter="active = eventOffset + i"
               @click="go(`/events/${e.id}`)"
             >
               <span class="h-8 w-8 shrink-0 overflow-hidden rounded" :style="{ background: 'linear-gradient(135deg,#6b4fa3,#4a3573)' }">

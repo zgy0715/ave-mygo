@@ -237,11 +237,11 @@ watch(() => band.value?.slug, () => {
         </div>
       </div>
       <div class="grid gap-4 sm:grid-cols-3">
-        <div v-for="a in albums" :key="a.id" class="card p-4">
+        <RouterLink v-for="a in albums" :key="a.id" :to="`/albums/${a.id}`" class="card block p-4 transition hover:shadow-md">
           <CoverArt :title="a.name" :band="band.slug" :cover-url="a.coverUrl || ''" class="h-28 w-full" rounded="rounded-lg" />
           <p class="mt-3 truncate text-sm font-semibold">{{ a.name }}</p>
           <p class="mono mt-0.5 text-[10px] text-faint">{{ a.type }} · {{ a.releaseDate || 'TBD' }}</p>
-        </div>
+        </RouterLink>
       </div>
     </section>
 

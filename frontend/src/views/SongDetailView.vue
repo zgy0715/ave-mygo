@@ -9,7 +9,8 @@ import EmptyState from '@/components/EmptyState.vue'
 import PageBack from '@/components/PageBack.vue'
 import { usePlayerStore } from '@/stores/player'
 import { useAuthStore } from '@/stores/auth'
-import { getSong, listSongs } from '@/api/song'
+import { getSong, listSongs, getRecommendations } from '@/api/song'
+import { getSongLive } from '@/api/event'
 import { parseMvUrl } from '@/utils/mv-url'
 import { formatDuration, hasSource } from '@/utils/playback'
 
@@ -28,6 +29,8 @@ const auth = useAuthStore()
 
 const song = ref(null)
 const sameAlbum = ref([])
+const liveRefs = ref([])          // 这首歌出现在哪些演出场次（阶段 D 反查）
+const recommendations = ref([])   // 可解释相关推荐（阶段 E）
 const loading = ref(true)
 const errMsg = ref('')
 
@@ -81,15 +84,27 @@ async function load() {
   loading.value = true
   errMsg.value = ''
   sameAlbum.value = []   // 切歌时先清空，避免上一首的「同专辑」残留
+  liveRefs.value = []
+  recommendations.value = []
   // 切歌时卸载 MV，避免沿用上一首的 iframe
   mvLoaded.value = false
   mvNotice.value = ''
+  const id = route.params.id
   try {
-    song.value = await getSong(route.params.id)
+    const [data, live, recs] = await Promise.all([
+      getSong(id),
+      Promise.resolve(getSongLive(id)).catch(() => []),
+      Promise.resolve(getRecommendations(id)).catch(() => ({ items: [] })),
+    ])
+    if (String(route.params.id) !== String(id)) return   // 过期响应
+    song.value = data
+    liveRefs.value = Array.isArray(live) ? live : []
+    recommendations.value = recs?.items || []
     // 同专辑曲目：同乐队列表里滤出专辑相同者（数据量小，够用）
     if (song.value.albumId) {
-      const data = await listSongs({ bandId: song.value.bandId, pageSize: 50 })
-      sameAlbum.value = data.content.filter((s) => s.albumId === song.value.albumId && s.id !== song.value.id)
+      const list = await listSongs({ bandId: song.value.bandId, pageSize: 50 })
+      if (String(route.params.id) !== String(id)) return
+      sameAlbum.value = list.content.filter((s) => s.albumId === song.value.albumId && s.id !== song.value.id)
     }
   } catch (e) {
     errMsg.value = e.message
@@ -148,7 +163,10 @@ watch(() => player.isPlaying, (playing) => {
       <div class="order-1 md:order-none md:col-start-2 md:row-start-1">
         <span class="rounded px-2 py-0.5 text-xs font-medium" :style="{ background: band.soft, color: band.color }">{{ song.bandName }}</span>
         <h1 class="serif mt-3 text-3xl font-semibold sm:text-4xl">{{ song.title }}</h1>
-        <p class="mt-2 text-dim">{{ song.albumName || '未收录单曲' }}</p>
+        <p class="mt-2 text-dim">
+          <RouterLink v-if="song.albumId" :to="`/albums/${song.albumId}`" class="transition hover:text-primary hover:underline">{{ song.albumName }}</RouterLink>
+          <template v-else>{{ song.albumName || '未收录单曲' }}</template>
+        </p>
       </div>
 
       <!-- B · 封面与主操作（手机排第二；桌面左栏占两行） -->
@@ -254,6 +272,43 @@ watch(() => player.isPlaying, (playing) => {
               前往 B 站搜索「{{ song.title }}」↗
             </a>
           </div>
+        </div>
+
+        <!-- 演出现场（歌曲反查场次） -->
+        <div v-if="liveRefs.length" class="mt-8">
+          <h2 class="mb-3 text-lg font-bold">演出现场</h2>
+          <ul class="card divide-y divide-line overflow-hidden">
+            <li v-for="ref in liveRefs" :key="`${ref.sessionId}-${ref.orderNo}`">
+              <RouterLink :to="`/events/${ref.eventId}?session=${ref.sessionId}`" class="flex items-center justify-between gap-3 p-3 text-sm hover:bg-base">
+                <span class="min-w-0">
+                  <span class="block truncate font-medium">{{ ref.eventTitle }}</span>
+                  <span class="mt-0.5 block truncate text-xs text-faint">{{ ref.sessionName }} · {{ ref.venue }} · {{ (ref.startTime || '').replace('T', ' ').slice(0, 16) }}</span>
+                </span>
+                <span v-if="ref.encore" class="shrink-0 rounded bg-live/10 px-1.5 py-0.5 text-[10px] font-bold text-live">ENCORE</span>
+              </RouterLink>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 相关推荐（每条带关联原因） -->
+        <div v-if="recommendations.length" class="mt-8">
+          <h2 class="mb-3 text-lg font-bold">相关推荐</h2>
+          <ul class="card divide-y divide-line overflow-hidden">
+            <li v-for="rec in recommendations" :key="rec.song.id" class="flex items-center gap-3 p-3">
+              <button
+                class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary/10 text-primary transition hover:bg-primary hover:text-white"
+                :aria-label="`试听 ${rec.song.title}`"
+                :title="`试听 ${rec.song.title}`"
+                @click="player.play(rec.song)"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+              </button>
+              <RouterLink :to="`/songs/${rec.song.id}`" class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium">{{ rec.song.title }}</span>
+                <span class="mt-0.5 block truncate text-xs text-faint">{{ rec.song.bandName }} · {{ rec.reason }}</span>
+              </RouterLink>
+            </li>
+          </ul>
         </div>
 
         <!-- 同专辑其他曲目 -->

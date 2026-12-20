@@ -8,9 +8,11 @@ const eventApi = vi.hoisted(() => ({
 }))
 const playback = vi.hoisted(() => ({ playQueue: vi.fn() }))
 vi.mock('@/api/order', () => api)
+const playlistApi = vi.hoisted(() => ({ createPlaylistFromSetlist: vi.fn() }))
+vi.mock('@/api/playlist', () => playlistApi)
 vi.mock('@/router', () => ({ default: { currentRoute: { value: { path: '/events/1', fullPath: '/events/1' } }, push: vi.fn() } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isLogin: true }) }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' }, fullPath: '/events/1' }), useRouter: () => ({ push: vi.fn() }), RouterLink: { template: '<a><slot /></a>' } }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' }, query: {}, fullPath: '/events/1' }), useRouter: () => ({ push: vi.fn() }), RouterLink: { template: '<a><slot /></a>' } }))
 vi.mock('@/api/event', () => eventApi)
 vi.mock('@/api/song', () => ({ listBands: vi.fn(async () => []) }))
 vi.mock('@/api/reminder', () => ({ myReminders: vi.fn(async () => []), subscribeReminder: vi.fn(), cancelReminder: vi.fn() }))
@@ -102,5 +104,26 @@ describe('演出购票', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('新场曲')
     expect(wrapper.text()).not.toContain('旧场曲')
+  })
+
+  it('保存为歌单：提示收录/重复/不可用数量并给出歌单链接', async () => {
+    eventApi.getSetlist.mockResolvedValueOnce([
+      { orderNo: 1, encore: false, songId: 9, songTitle: '第一首', duration: 200, audioUrl: 'https://a.test/1.m4a' },
+      { orderNo: 2, encore: true, songId: 9, songTitle: '第一首', duration: 200, audioUrl: 'https://a.test/1.m4a' },
+    ])
+    playlistApi.createPlaylistFromSetlist.mockResolvedValueOnce({
+      playlist: { id: 55, name: '测试演出 · 测试场次 曲序', songs: [] },
+      addedCount: 1, skippedDuplicateCount: 1, unavailableCount: 0,
+    })
+    wrapper = mount(EventDetail, { global: { stubs: { FavoriteButton: true, PageBack: true, LoginGate: true, StatusBadge: true } } })
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === '保存为歌单').trigger('click')
+    await flushPromises()
+    expect(playlistApi.createPlaylistFromSetlist).toHaveBeenCalledWith(11)
+    const text = wrapper.text()
+    expect(text).toContain('已保存到歌单')
+    expect(text).toContain('1 首')
+    expect(text).toContain('跳过重复 1 首')
+    expect(text).toContain('去歌单查看')
   })
 })

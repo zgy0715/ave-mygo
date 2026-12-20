@@ -12,13 +12,28 @@ import AssistantWidget from '@/components/AssistantWidget.vue'
 import { watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFavoriteStore } from '@/stores/favorites'
+import { usePlayerStore } from '@/stores/player'
 
 // 登录后一次性拉取收藏状态（供各处心形按钮即时判断）；登出时清空
 const auth = useAuthStore()
 const fav = useFavoriteStore()
+const player = usePlayerStore()
 watch(
   () => auth.isLogin,
   (logged) => { logged ? fav.loadAll() : fav.clear() },
+  { immediate: true },
+)
+
+// 本机播放快照与最近播放按账号隔离：登录切到 user-<id>，退出登录清除该账号本机播放数据并回到游客归属
+let lastOwner = null
+watch(
+  () => auth.user?.id,
+  async (id) => {
+    const next = id != null ? `user-${id}` : 'guest'
+    const discarding = lastOwner != null && lastOwner !== 'guest' && next === 'guest'
+    lastOwner = next
+    await player.setOwner(next, { discardPrevious: discarding })
+  },
   { immediate: true },
 )
 </script>

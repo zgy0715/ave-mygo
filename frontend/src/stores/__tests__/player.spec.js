@@ -26,6 +26,9 @@ vi.mock('howler', () => ({
   },
 }))
 
+const { getSongsBatch } = vi.hoisted(() => ({ getSongsBatch: vi.fn() }))
+vi.mock('@/api/song', () => ({ getSongsBatch: (...a) => getSongsBatch(...a) }))
+
 const { usePlayerStore } = await import('@/stores/player')
 
 const song = (over = {}) => ({
@@ -48,6 +51,8 @@ describe('player store', () => {
     h.howlCtor.mockClear()
     h.instances.length = 0
     vi.useFakeTimers()
+    getSongsBatch.mockReset()
+    getSongsBatch.mockImplementation(async (ids) => ids.map((id) => song({ id, title: `恢复${id}` })))
   })
   afterEach(() => {
     vi.clearAllTimers()
@@ -619,5 +624,82 @@ describe('player store', () => {
     expect(p.position).toBe(0)
     expect(p.mediaDuration).toBe(0)
     expect(howl.unloaded).toBe(true)
+  })
+
+  it('最近播放只记实际开始出声的曲目；清除历史不影响当前队列', () => {
+    const p = usePlayerStore()
+    p.playQueue([song({ id: 1, title: '一曲' }), song({ id: 2, title: '二曲', audioUrl: null })], 0)
+    expect(p.recent).toHaveLength(0)          // 尚未收到媒体 play 事件
+    beginPlay(p)
+    expect(p.recent.map((r) => r.id)).toEqual([1])
+    p.next()                                  // 落到缺源项，不记录
+    expect(p.recent.map((r) => r.id)).toEqual([1])
+    p.play(song({ id: 1, title: '一曲' }))
+    expect(p.recent.map((r) => r.id)).toEqual([1])
+    expect(JSON.parse(localStorage.getItem('player:recent:v1:guest')).length).toBe(1)
+    p.clearRecent()
+    expect(p.recent).toHaveLength(0)
+    expect(localStorage.getItem('player:recent:v1:guest')).toBeNull()
+    expect(p.current.id).toBe(1)                 // 清历史不影响当前曲与队列
+    expect(p.queue).toHaveLength(2)
+    p.stop()
+  })
+
+  it('本机快照恢复：校验可见性（下架项剔除）、停在暂停态、继续时回到上次位置', async () => {
+    const p = usePlayerStore()
+    p.playQueue([song({ id: 1 }), song({ id: 2 }), song({ id: 3 })], 0)
+    beginPlay(p)
+    p.position = 4
+    p._persistSnapshotNow()
+    expect(JSON.parse(localStorage.getItem('player:snapshot:v1:guest')).queue).toHaveLength(3)
+
+    // 模拟刷新：新 pinia 实例重新读快照；服务端只返回 1 和 3（2 已下架）
+    setActivePinia(createPinia())
+    getSongsBatch.mockResolvedValueOnce([song({ id: 1, title: '恢复1', audioUrl: 'https://example.com/1.mp3' }), song({ id: 3, title: '恢复3', audioUrl: 'https://example.com/3.mp3' })])
+    h.instances.length = 0
+    h.howlCtor.mockClear()
+    const p2 = usePlayerStore()
+    const ok = await p2.restoreSnapshot()
+    expect(ok).toBe(true)
+    expect(p2.queue.map((e) => e.id)).toEqual([1, 3])
+    expect(p2.current.id).toBe(1)
+    expect(p2.state).toBe('paused')
+    expect(p2.position).toBe(4)
+    expect(p2._resumeAt).toBe(4)
+    expect(h.howlCtor).not.toHaveBeenCalled()  // 不自动播放
+
+    p2.toggle()                                // 用户点继续试听
+    const howl = latest()
+    howl._dur = 30
+    howl.emit('load')
+    howl.emit('play')
+    expect(p2.state).toBe('playing')
+    expect(howl._seek).toBe(4)                 // 续播定位到上次位置
+    p2.stop()
+  })
+
+  it('本机数据按账号隔离：游客/账号各自恢复；退出登录清除该账号本机快照与最近播放', async () => {
+    const p = usePlayerStore()
+    p.playQueue([song({ id: 1 })], 0)
+    beginPlay(p)
+    p._persistSnapshotNow()
+    await p.setOwner('user-9')
+    expect(p.queue).toHaveLength(0)            // 新账号没有快照
+    expect(getSongsBatch).not.toHaveBeenCalled()
+
+    p.playQueue([song({ id: 2 })], 0)
+    beginPlay(p)
+    p._persistSnapshotNow()
+    expect(localStorage.getItem('player:snapshot:v1:user-9')).not.toBeNull()
+    expect(localStorage.getItem('player:snapshot:v1:guest')).not.toBeNull()
+
+    // 退出登录：清除 user-9 的本机播放数据并回到游客快照
+    getSongsBatch.mockImplementation(async (ids) => ids.map((id) => song({ id })))
+    await p.setOwner('guest', { discardPrevious: true })
+    expect(localStorage.getItem('player:snapshot:v1:user-9')).toBeNull()
+    expect(localStorage.getItem('player:recent:v1:user-9')).toBeNull()
+    expect(p.owner).toBe('guest')
+    expect(p.queue.map((e) => e.id)).toEqual([1])  // 游客快照仍在
+    p.stop()
   })
 })

@@ -20,8 +20,9 @@ const props = defineProps({
   subtitle: { type: String, default: '' },
   showBand: { type: Boolean, default: true },
   removable: { type: Boolean, default: false },
+  sortable: { type: Boolean, default: false },
 })
-const emit = defineEmits(['play', 'remove'])
+const emit = defineEmits(['play', 'remove', 'up', 'down'])
 
 const player = usePlayerStore()
 const menuOpen = ref(false)
@@ -112,6 +113,24 @@ onBeforeUnmount(() => {
 
     <!-- 桌面操作：悬停或键盘聚焦显示；手机不占位（hidden） -->
     <div class="hidden shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 sm:flex">
+      <template v-if="sortable">
+        <button
+          class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-faint transition hover:bg-base hover:text-primary"
+          :aria-label="`上移 ${song.title}`"
+          title="上移"
+          @click="emit('up')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+        </button>
+        <button
+          class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-faint transition hover:bg-base hover:text-primary"
+          :aria-label="`下移 ${song.title}`"
+          title="下移"
+          @click="emit('down')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+        </button>
+      </template>
       <button
         class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-faint transition hover:bg-base hover:text-primary"
         aria-label="加入队列"
@@ -158,6 +177,16 @@ onBeforeUnmount(() => {
         class="absolute right-0 top-12 z-30 w-48 overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
         role="menu"
       >
+        <template v-if="sortable">
+          <button class="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-xs transition hover:bg-base" role="menuitem" @click="closeMenu(); emit('up')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            上移
+          </button>
+          <button class="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-xs transition hover:bg-base" role="menuitem" @click="closeMenu(); emit('down')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+            下移
+          </button>
+        </template>
         <button class="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2.5 text-left text-xs transition hover:bg-base" role="menuitem" @click="queueAction">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
           加入队列

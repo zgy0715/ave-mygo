@@ -4,14 +4,24 @@ import { RouterLink } from 'vue-router'
 import EventCard from '@/components/EventCard.vue'
 import PastEventCard from '@/components/PastEventCard.vue'
 import SongCard from '@/components/SongCard.vue'
+import CoverArt from '@/components/CoverArt.vue'
 import { listEvents, getEvent } from '@/api/event'
 import { listSongs, listBands } from '@/api/song'
 import { HERO_VIDEOS } from '@/config/hero-videos'
+import { usePlayerStore } from '@/stores/player'
+import { slugByName } from '@/utils/band'
+import { formatDuration } from '@/utils/playback'
 
 /**
  * 首页 v4.1：满屏视频 Hero（保留）+ 数据区全部接真接口。
  * featured = 最早一场在售演出；数据失败时各区块独立降级。
  */
+
+const player = usePlayerStore()
+const recentPreview = computed(() => player.recent.slice(0, 8))
+const canContinue = computed(() => !!player.current && (player.isPaused || player.isIdle))
+function continuePlay() { if (player.current) player.toggle() }
+function clearHistory() { player.clearRecent() }
 
 const events = ref([])
 const newSongs = ref([])
@@ -268,6 +278,42 @@ const gradientOf = (slug) =>
       </span>
     </div>
   </div>
+
+  <!-- 继续试听 / 最近播放（docs/22 阶段 C：有历史时优先展示） -->
+  <section v-if="canContinue || recentPreview.length" class="wrap pt-10">
+    <div v-if="canContinue" class="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div class="min-w-0">
+        <p class="micro-accent mb-1">CONTINUE — 继续试听</p>
+        <p class="truncate text-sm font-semibold">
+          {{ player.current.title }} <span class="font-normal text-faint">· {{ player.current.bandName }}</span>
+        </p>
+        <p class="mt-0.5 text-xs text-faint">
+          {{ player.queueSource ? `${player.queueSource} · ` : '' }}队列 {{ player.queue.length }} 首{{ player.position > 0 ? ` · 上次停在 ${formatDuration(player.position)}` : '' }}
+        </p>
+      </div>
+      <div class="flex shrink-0 gap-2">
+        <button class="btn-primary !px-4 !py-2 !text-xs" @click="continuePlay">▶ 继续试听</button>
+        <RouterLink to="/player" class="btn-ghost !px-3 !py-2 !text-xs">全屏播放</RouterLink>
+      </div>
+    </div>
+    <div v-if="recentPreview.length" class="mt-4">
+      <div class="mb-2 flex items-center justify-between">
+        <h2 class="text-sm font-semibold">最近播放</h2>
+        <button class="cursor-pointer text-xs text-faint underline underline-offset-2 transition hover:text-dim" @click="clearHistory">清除历史</button>
+      </div>
+      <ul class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <li v-for="r in recentPreview" :key="r.id">
+          <RouterLink :to="`/songs/${r.id}`" class="card flex items-center gap-2.5 p-2.5 transition hover:shadow-md">
+            <CoverArt :title="r.title" :band="slugByName(r.bandName)" :cover-url="r.coverUrl || ''" class="h-10 w-10 shrink-0" rounded="rounded-md" />
+            <span class="min-w-0">
+              <span class="block truncate text-xs font-medium">{{ r.title }}</span>
+              <span class="block truncate text-[10px] text-faint">{{ r.bandName }}</span>
+            </span>
+          </RouterLink>
+        </li>
+      </ul>
+    </div>
+  </section>
 
   <!-- 01 近期演出 -->
   <section class="wrap py-14">

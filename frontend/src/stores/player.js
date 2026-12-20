@@ -2,10 +2,16 @@ import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
 import { Howl } from 'howler'
 import { hasSource } from '@/utils/playback'
+import { getSongsBatch } from '@/api/song'
 
 const VOL_KEY = 'player:volume'
 const MODE_KEY = 'player:mode:v2'
 const LEGACY_MODE_KEY = 'player:mode'
+const SNAPSHOT_PREFIX = 'player:snapshot:v1:'
+const RECENT_PREFIX = 'player:recent:v1:'
+const RECENT_MAX = 30
+const snapshotKey = (owner) => SNAPSHOT_PREFIX + owner
+const recentKey = (owner) => RECENT_PREFIX + owner
 
 /** 播放模式：order 顺序（播完停止）/ repeat 列表循环 / one 单曲循环 / shuffle 随机 */
 export const MODES = ['order', 'repeat', 'one', 'shuffle']
@@ -59,6 +65,8 @@ export const usePlayerStore = defineStore('player', {
     barCollapsed: false,      // 收起 ≠ 停止，音乐继续
     queueSource: '',          // 当前队列来源标注（本页歌曲 / 歌单名）
     shuffleHistory: [],       // 随机模式下的上一条历史（供「上一首」回退）
+    owner: 'guest',           // 本机快照归属：guest / user-<id>
+    recent: [],               // 最近播放（只记实际开始出声的曲目）
   }),
 
   getters: {
@@ -160,6 +168,7 @@ export const usePlayerStore = defineStore('player', {
       } else {
         this._notify('已撤销队列调整')
       }
+      this._persistSoon()
       return true
     },
 
@@ -189,6 +198,8 @@ export const usePlayerStore = defineStore('player', {
      */
     play(song) {
       if (!song) return 'noop'
+      this._resumeAt = 0
+      this._pendingResume = 0
       if (!hasSource(song)) {
         this._notify(`《${song.title}》暂无试听音源，可查看详情里的 MV 或官方链接`)
         return 'unplayable'
@@ -238,6 +249,8 @@ export const usePlayerStore = defineStore('player', {
      * @returns {'empty'|'unplayable'|'kept'|'replaced'}
      */
     playQueue(list, index = 0, options = {}) {
+      this._resumeAt = 0
+      this._pendingResume = 0
       const entries = (list || []).filter(Boolean).map(newEntry)
       if (!entries.length) { this.stop(); return 'empty' }
       const start = this._findPlayableIndex(entries, index, 1)
@@ -265,6 +278,7 @@ export const usePlayerStore = defineStore('player', {
       if (keepPlaying) {
         this._currentEntryId = entries[start].entryId
         this._notify(`已更新队列：${options.label || '播放列表'}（${count} 首可试听）`)
+        this._persistSoon()
         return 'kept'
       }
       const requested = Math.min(Math.max(index, 0), entries.length - 1)
@@ -296,6 +310,7 @@ export const usePlayerStore = defineStore('player', {
         this.position = 0
         this.mediaDuration = 0
         this._notify('已加入队列，点击播放开始')
+        this._persistSoon()
         return 'queued'
       }
       const existing = this._findEntryIndex(song.id)
@@ -314,11 +329,13 @@ export const usePlayerStore = defineStore('player', {
           this.currentIndex = cur
           this._pinnedEntryId = moved.entryId
           this._notify(`下一首将播放《${moved.title}》`, { undo: true })
+          this._persistSoon()
           return 'moved'
         }
         this.queue.splice(this.currentIndex + 1, 0, entry)
         this._pinnedEntryId = entry.entryId
         this._notify(`下一首将播放《${entry.title}》`, { undo: true })
+        this._persistSoon()
         return 'added'
       }
       if (existing >= 0) {
@@ -327,6 +344,7 @@ export const usePlayerStore = defineStore('player', {
       }
       this.queue.push(entry)
       this._notify(`已加入队列（${this.queue.length} 首）`)
+      this._persistSoon()
       return 'added'
     },
 
@@ -341,6 +359,8 @@ export const usePlayerStore = defineStore('player', {
       this._clearUndo()
       if (i === this.currentIndex) {
         if (['idle', 'ended', 'error'].includes(this.state)) {
+          this._resumeAt = 0
+          this._pendingResume = 0
           this._failedSet().delete(entry.entryId)
           this._start()
         } else {
@@ -348,6 +368,8 @@ export const usePlayerStore = defineStore('player', {
         }
         return
       }
+      this._resumeAt = 0
+      this._pendingResume = 0
       this._pinnedEntryId = null
       this.currentIndex = i
       this._resetFailed()
@@ -374,7 +396,10 @@ export const usePlayerStore = defineStore('player', {
       this._auto = auto
       const req = ++this._reqId
       this._currentEntryId = entry.entryId
-      this.position = 0
+      const resumeAt = this._resumeAt > 0 ? Number(this._resumeAt) : 0
+      this._resumeAt = 0
+      this._pendingResume = resumeAt
+      this.position = resumeAt
       this.mediaDuration = 0
       this.errorMessage = ''
       this.endReason = ''
@@ -400,12 +425,18 @@ export const usePlayerStore = defineStore('player', {
       const alive = () => req === this._reqId && this._howl === howl
 
       // 先注册事件再发起播放：旧回调被 reqId 隔离，不得改变新曲状态
-      howl.on('load', () => { if (alive()) this._syncDuration(howl) })
+      howl.on('load', () => {
+        if (!alive()) return
+        this._syncDuration(howl)
+        this._applyPendingResume(howl)
+      })
       howl.on('play', () => {
         if (!alive()) return
         this.state = 'playing'
         this._syncDuration(howl)
+        this._applyPendingResume(howl)
         this._resetFailed()        // 成功开始新一轮播放，重置失败记录
+        this._recordRecent(entry)  // 历史只记实际开始出声的试听
       })
       howl.on('pause', () => {
         if (!alive()) return
@@ -439,8 +470,20 @@ export const usePlayerStore = defineStore('player', {
           const t = howl.seek()
           if (typeof t === 'number' && Number.isFinite(t)) this.position = t
           if (!this.mediaDuration) this._syncDuration(howl)
+          if (Date.now() - (this._lastPersist || 0) > 2000) this._persistSnapshotNow()
         } catch { /* 忽略读取异常 */ }
       }, 250)
+      this._persistSoon()
+    },
+
+    /** 恢复本机快照后的首次开始：拿到媒体时长后定位到上次位置（只执行一次） */
+    _applyPendingResume(howl) {
+      if (!this._pendingResume) return
+      const at = this._pendingResume
+      const d = this.mediaDuration
+      if (d > 0 && at >= d - 0.5) { this._pendingResume = 0; return }
+      try { howl.seek(at); this.position = at } catch { /* 忽略 */ }
+      this._pendingResume = 0
     },
 
     /** 播完一首：按模式决定单曲重播 / 下一首；单曲循环遇错不反复重试 */
@@ -512,10 +555,13 @@ export const usePlayerStore = defineStore('player', {
     toggle() {
       const entry = this.current
       if (!entry) return
+      this._persistSoon()
       switch (this.state) {
         case 'idle':
         case 'ended':
         case 'error': {
+          this._resumeAt = 0
+          this._pendingResume = 0
           if (!hasSource(entry)) {
             this._notify(`《${entry.title}》暂无试听音源，可查看详情里的 MV 或官方链接`)
             return
@@ -547,11 +593,14 @@ export const usePlayerStore = defineStore('player', {
       if (this.state !== 'playing') return
       try { this._howl?.pause() } catch { /* 忽略 */ }
       this.state = 'paused'
+      this._persistSoon()
     },
 
     /** 重新播放本轮队列（ended 态按钮） */
     replay() {
       if (!this.queue.length) return
+      this._resumeAt = 0
+      this._pendingResume = 0
       this._resetFailed()
       this._pinnedEntryId = null
       this._clearUndo()
@@ -569,6 +618,8 @@ export const usePlayerStore = defineStore('player', {
     retry() {
       const entry = this.current
       if (!entry) return
+      this._resumeAt = 0
+      this._pendingResume = 0
       this._failedSet().delete(entry.entryId)
       this._clearUndo()
       this._start()
@@ -577,6 +628,8 @@ export const usePlayerStore = defineStore('player', {
     /** 错误态点「跳过」：从下一条未失败的可播项继续，没有则停止 */
     skip() {
       if (!this.queue.length) return
+      this._resumeAt = 0
+      this._pendingResume = 0
       const n = this.queue.length
       for (let step = 1; step < n; step++) {
         const i = (this.currentIndex + step) % n
@@ -597,6 +650,7 @@ export const usePlayerStore = defineStore('player', {
       const pos = Math.max(0, Math.min(this.mediaDuration, (pct / 100) * this.mediaDuration))
       this.position = pos
       try { this._howl?.seek(pos) } catch { /* 忽略 */ }
+      this._persistSoon()
     },
 
     setVolume(v) {
@@ -617,6 +671,7 @@ export const usePlayerStore = defineStore('player', {
       this.mode = MODES[(i + 1) % MODES.length]
       this.queueModeOverride = null
       try { localStorage.setItem(MODE_KEY, this.mode) } catch { /* 忽略 */ }
+      this._persistSoon()
     },
 
     next() { this._advance(+1, { manual: true }) },
@@ -640,6 +695,8 @@ export const usePlayerStore = defineStore('player', {
 
     _advance(dir, { auto = false } = {}) {
       if (!this.queue.length) return
+      this._resumeAt = 0
+      this._pendingResume = 0
       this._clearUndo()
       const n = this.queue.length
       let target = -1
@@ -683,7 +740,7 @@ export const usePlayerStore = defineStore('player', {
       this._clearUndo()
       if (removed && this._pinnedEntryId === removed.entryId) this._pinnedEntryId = null
       if (!this.queue.length) { this.stop(); return }
-      if (i < this.currentIndex) { this.currentIndex -= 1; return }
+      if (i < this.currentIndex) { this.currentIndex -= 1; this._persistSoon(); return }
       if (!wasCurrent) return
       // 移除当前项：优先续播后继项；移除的是末项 → 停止并保留其余条目
       if (i < this.queue.length) {
@@ -699,9 +756,123 @@ export const usePlayerStore = defineStore('player', {
         this.mediaDuration = 0
         this._notify('已移除正在播放的末项，已停止播放')
       }
+      this._persistSoon()
     },
 
     stop() {
+      this._teardown()
+      this._resumeAt = 0
+      this._pendingResume = 0
+      this.queue = []
+      this.currentIndex = -1
+      this.state = 'idle'
+      this.endReason = ''
+      this.errorMessage = ''
+      this.position = 0
+      this.mediaDuration = 0
+      this.queueSource = ''
+      this.queueModeOverride = null
+      this.barCollapsed = false
+      this._resetFailed()
+      this._pinnedEntryId = null
+      this.shuffleHistory = []
+      this._clearUndo()
+      clearTimeout(this._noticeTimer)
+      this.notice = ''
+      this.noticeUndo = false
+      this._persistSnapshotNow()
+    },
+
+    /** 收起播放条：只是隐藏 UI，播放不中断 */
+    collapseBar() { this.barCollapsed = true },
+    expandBar() { this.barCollapsed = false },
+
+    /* ================= 本机快照 / 最近播放 / 归属隔离（docs/22 阶段 C） ================= */
+
+    _persistSoon(ms = 600) {
+      clearTimeout(this._persistTimer)
+      this._persistTimer = setTimeout(() => this._persistSnapshotNow(), ms)
+    },
+
+    /** 把当前队列、位置、来源写入本机（按 owner 隔离；游客与账号互不可见） */
+    _persistSnapshotNow() {
+      if (!this.queue.length || this.currentIndex < 0) {
+        try { localStorage.removeItem(snapshotKey(this.owner)) } catch { /* 忽略 */ }
+        return
+      }
+      try {
+        const data = {
+          v: 1,
+          savedAt: Date.now(),
+          queue: this.queue.map(({ entryId, ...rest }) => rest),
+          currentIndex: this.currentIndex,
+          position: Math.max(0, Number(this.position) || 0),
+          queueSource: this.queueSource,
+          queueModeOverride: this.queueModeOverride,
+        }
+        localStorage.setItem(snapshotKey(this.owner), JSON.stringify(data))
+        this._lastPersist = Date.now()
+      } catch { /* 存储满/不可用 */ }
+    },
+
+    _readRecent() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(recentKey(this.owner)) || '[]')
+        if (!Array.isArray(raw)) return []
+        return raw.filter((r) => r && Number.isFinite(Number(r.id)) && r.title).slice(0, RECENT_MAX)
+      } catch { return [] }
+    },
+
+    _recordRecent(entry) {
+      if (!entry || !entry.id) return
+      const item = {
+        id: entry.id, title: entry.title || '',
+        bandName: entry.bandName || '', coverUrl: entry.coverUrl || '', at: Date.now(),
+      }
+      this.recent = [item, ...this.recent.filter((r) => r.id !== entry.id)].slice(0, RECENT_MAX)
+      try { localStorage.setItem(recentKey(this.owner), JSON.stringify(this.recent)) } catch { /* 忽略 */ }
+    },
+
+    /** 清除最近播放（不影响当前队列与收藏/歌单） */
+    clearRecent() {
+      this.recent = []
+      try { localStorage.removeItem(recentKey(this.owner)) } catch { /* 忽略 */ }
+      this._notify('已清除最近播放')
+    },
+
+    /**
+     * 切换本机数据归属（guest ↔ user-<id>）：
+     * 清空内存播放态后读取目标归属的最近播放与队列快照；
+     * 退出登录时传 discardPrevious=true 删除该账号的本机快照与最近播放。
+     */
+    async setOwner(nextOwner, { discardPrevious = false } = {}) {
+      const next = String(nextOwner || 'guest')
+      if (next === this.owner) {
+        // 首次挂载（仍为默认 guest）：补一次恢复
+        if (!this._restoreStarted) {
+          this._restoreStarted = true
+          this.recent = this._readRecent()
+          await this.restoreSnapshot()
+        }
+        return
+      }
+      const prev = this.owner
+      if (discardPrevious) {
+        try {
+          localStorage.removeItem(snapshotKey(prev))
+          localStorage.removeItem(recentKey(prev))
+        } catch { /* 忽略 */ }
+      } else if (this.queue.length) {
+        this._persistSnapshotNow()   // 切换前把原归属的队列落盘
+      }
+      this._resetMemory()
+      this.owner = next
+      this._restoreStarted = true
+      this.recent = this._readRecent()
+      await this.restoreSnapshot()
+    },
+
+    _resetMemory() {
       this._teardown()
       this.queue = []
       this.currentIndex = -1
@@ -720,11 +891,70 @@ export const usePlayerStore = defineStore('player', {
       clearTimeout(this._noticeTimer)
       this.notice = ''
       this.noticeUndo = false
+      this._resumeAt = 0
+      this._pendingResume = 0
     },
 
-    /** 收起播放条：只是隐藏 UI，播放不中断 */
-    collapseBar() { this.barCollapsed = true },
-    expandBar() { this.barCollapsed = false },
+    /**
+     * 恢复本机队列快照：按 id 批量校验可见性（下架/失效项剔除），
+     * 恢复后停在 paused（不自动播放），点「继续试听」后从上次位置续播。
+     * 异步返回前若归属已变化，丢弃结果（阻止旧请求回填）。
+     */
+    async restoreSnapshot() {
+      const owner = this.owner
+      this._restoreSeq = (this._restoreSeq || 0) + 1
+      const token = this._restoreSeq
+      let snap = null
+      try { snap = JSON.parse(localStorage.getItem(snapshotKey(owner)) || 'null') } catch { snap = null }
+      if (!snap || !Array.isArray(snap.queue) || !snap.queue.length) return false
+      if (this.queue.length) return false   // 已有活跃队列时不覆盖
+
+      const ids = [...new Set(snap.queue.map((e) => e && Number(e.id)).filter((id) => Number.isFinite(id)))]
+      if (!ids.length) return false
+      let fresh = []
+      try { fresh = await getSongsBatch(ids) } catch { return false }
+      if (token !== this._restoreSeq || owner !== this.owner) return false
+      if (!Array.isArray(fresh) || !fresh.length) {
+        try { localStorage.removeItem(snapshotKey(owner)) } catch { /* 忽略 */ }
+        return false
+      }
+      const byId = new Map(fresh.map((s) => [s.id, s]))
+      const oldIdx = Math.min(Math.max(Number(snap.currentIndex) || 0, 0), snap.queue.length - 1)
+      const entries = []
+      let newIdx = -1
+      snap.queue.forEach((old, i) => {
+        if (!old) return
+        const s = byId.get(Number(old.id))
+        if (!s) return
+        const extra = {}
+        if (old.encore !== undefined) extra.encore = Boolean(old.encore)
+        if (old.orderNo !== undefined) extra.orderNo = old.orderNo
+        if (i === oldIdx) newIdx = entries.length
+        entries.push(newEntry({ ...s, ...extra }))
+      })
+      if (!entries.length) {
+        try { localStorage.removeItem(snapshotKey(owner)) } catch { /* 忽略 */ }
+        return false
+      }
+      this.queue = entries
+      const keptCurrent = newIdx >= 0
+      this.currentIndex = keptCurrent ? newIdx : 0
+      this.queueSource = snap.queueSource || ''
+      this.queueModeOverride = MODES.includes(snap.queueModeOverride) ? snap.queueModeOverride : null
+      this.state = 'paused'
+      // 上次当前项已下架/失效时换到了别的曲 → 位置不能沿用旧曲的
+      this.position = keptCurrent ? Math.max(0, Number(snap.position) || 0) : 0
+      this._resumeAt = this.position
+      this._pendingResume = 0
+      this.mediaDuration = 0
+      this.endReason = ''
+      this.errorMessage = ''
+      this._resetFailed()
+      this._pinnedEntryId = null
+      this.barCollapsed = false
+      this._notify('已恢复上次队列，点击继续试听')
+      return true
+    },
 
     _teardown() {
       this._reqId = (this._reqId || 0) + 1

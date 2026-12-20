@@ -1,17 +1,61 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import EmptyState from '@/components/EmptyState.vue'
+import { addSongToPlaylist, draftPlaylist } from '@/api/playlist'
 import { usePlaylistStore } from '@/stores/playlists'
 
 /** 我的歌单：卡片网格 + 新建/改名/删除 */
 const store = usePlaylistStore()
+const router = useRouter()
 const items = computed(() => store.items)
 
 const modal = ref(null)          // { mode:'create'|'rename', id?, name, description }
 const busy = ref(false)
 const errMsg = ref('')
 const confirmDelete = ref(null)
+
+/* ---- AI 候选歌单（docs/22 阶段 E）：先预览，用户确认后才创建歌单并写入 ---- */
+const ai = ref(null)   // { prompt, loading, error, draft, saving }
+function openAi() {
+  ai.value = { prompt: '', loading: false, error: '', draft: null, saving: false }
+}
+async function generateDraft() {
+  const q = ai.value?.prompt.trim()
+  if (!q) { ai.value.error = '先说说想听什么（如：MyGO 的燃曲）'; return }
+  ai.value.loading = true
+  ai.value.error = ''
+  ai.value.draft = null
+  try {
+    const draft = await draftPlaylist(q)
+    if (!draft?.items?.length) throw new Error('没有生成可用候选，换个描述试试')
+    ai.value.draft = draft
+  } catch (e) {
+    ai.value.error = e.message || '生成失败'
+  } finally {
+    ai.value.loading = false
+  }
+}
+async function saveDraft() {
+  if (!ai.value?.draft || ai.value.saving) return
+  const name = (ai.value.draft.name || '').trim()
+  if (!name) { ai.value.error = '歌单名不能为空'; return }
+  ai.value.saving = true
+  ai.value.error = ''
+  try {
+    const created = await store.create(name, 'AI 候选歌单（预览确认后保存）')
+    for (const item of ai.value.draft.items) {
+      await addSongToPlaylist(created.id, item.songId)
+    }
+    await store.load(true)
+    ai.value = null
+    router.push(`/playlists/${created.id}`)
+  } catch (e) {
+    ai.value.error = e.message || '保存失败'
+  } finally {
+    if (ai.value) ai.value.saving = false
+  }
+}
 
 onMounted(() => store.load(true))
 
@@ -74,7 +118,10 @@ const gradientOf = (name = '') => {
         <p class="micro-accent mb-1.5">MY — PLAYLISTS</p>
         <h1 class="serif text-2xl font-semibold">我的歌单</h1>
       </div>
-      <button class="btn-primary !px-4 !py-2 !text-xs" @click="openCreate">＋ 新建歌单</button>
+      <div class="flex items-center gap-2">
+        <button class="btn-ghost !px-4 !py-2 !text-xs" @click="openAi">✦ AI 帮我选歌</button>
+        <button class="btn-primary !px-4 !py-2 !text-xs" @click="openCreate">＋ 新建歌单</button>
+      </div>
     </div>
 
     <div v-if="store.loading && !items.length" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -145,5 +192,67 @@ const gradientOf = (name = '') => {
         </div>
       </div>
     </Teleport>
-  </div>
+  
+    <!-- AI 候选歌单：先预览，确认后才写入个人歌单 -->
+    <Teleport to="body">
+      <div v-if="ai" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4" @click.self="!ai.saving && !ai.loading && (ai = null)">
+        <div class="card flex max-h-[85vh] w-full max-w-lg flex-col p-6">
+          <div class="mb-1 flex items-center justify-between">
+            <h2 class="serif text-lg font-semibold">✦ AI 帮我选歌</h2>
+            <button class="cursor-pointer text-xs text-faint hover:text-dim" @click="ai = null">关闭</button>
+          </div>
+          <p class="mb-3 text-xs text-faint">根据描述从真实曲库中挑选候选曲目；先预览，确认后才会创建歌单。</p>
+          <div class="flex gap-2">
+            <input
+              v-model="ai.prompt"
+              class="input flex-1"
+              maxlength="80"
+              placeholder="如：MyGO 的燃曲 / 适合通勤的安静歌"
+              aria-label="候选歌单需求"
+              @keydown.enter.prevent="generateDraft"
+            >
+            <button class="btn-primary shrink-0 !px-3 !py-1.5 !text-xs" :disabled="ai.loading" @click="generateDraft">
+              {{ ai.loading ? '生成中…' : '生成候选' }}
+            </button>
+          </div>
+          <p v-if="ai.error" class="mt-2 text-xs text-red-500">{{ ai.error }}</p>
+
+          <div v-if="ai.draft" class="mt-4 min-h-0 flex-1 overflow-y-auto">
+            <div class="flex items-center gap-2">
+              <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="ai.draft.source === 'llm' ? 'bg-primary/10 text-primary' : 'bg-base text-dim'">
+                {{ ai.draft.source === 'llm' ? '模型生成' : '规则匹配' }}
+              </span>
+              <input v-model="ai.draft.name" class="input flex-1 !py-1 !text-xs" maxlength="50" placeholder="歌单名" aria-label="候选歌单名">
+            </div>
+            <ul class="mt-3 divide-y divide-line overflow-hidden rounded-lg border border-line">
+              <li v-for="(it, i) in ai.draft.items" :key="`${it.songId}-${i}`" class="flex items-center gap-3 px-3 py-2">
+                <span class="mono w-5 shrink-0 text-center text-[11px] text-faint">{{ i + 1 }}</span>
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-sm font-medium">{{ it.title }}</span>
+                  <span class="block truncate text-[11px] text-faint">{{ it.bandName }} · {{ it.reason }}</span>
+                </span>
+              </li>
+            </ul>
+            <p class="mt-2 text-[11px] text-faint">共 {{ ai.draft.items.length }} 首；保存前不会写入你的歌单。</p>
+          </div>
+
+          <div class="mt-4 flex justify-end gap-2">
+            <button class="btn-ghost" :disabled="ai.saving" @click="ai = null">取消</button>
+            <button
+              v-if="ai.draft"
+              class="btn-primary"
+              :disabled="ai.saving"
+              @click="saveDraft"
+            >{{ ai.saving ? '保存中…' : '保存为我的歌单' }}</button>
+            <button
+              v-else
+              class="btn-primary"
+              :disabled="ai.loading"
+              @click="generateDraft"
+            >{{ ai.loading ? '生成中…' : '生成候选' }}</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+</div>
 </template>

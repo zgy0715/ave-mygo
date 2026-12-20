@@ -5,6 +5,8 @@ import CoverArt from '@/components/CoverArt.vue'
 import FavoriteButton from '@/components/FavoriteButton.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { listFavorites } from '@/api/favorite'
+import { getSongsBatch } from '@/api/song'
+import { usePlayerStore } from '@/stores/player'
 import { slugByName } from '@/utils/band'
 
 /**
@@ -15,6 +17,9 @@ const TABS = [
   { v: 'SONG', t: '歌曲' },
   { v: 'EVENT', t: '演出' },
 ]
+const player = usePlayerStore()
+const playingAll = ref(false)
+const actionErr = ref('')
 const tab = ref('SONG')
 const items = ref([])
 const loading = ref(true)
@@ -45,6 +50,23 @@ function onChanged(targetId, nowFav) {
 
 const count = computed(() => items.value.length)
 const isSong = computed(() => tab.value === 'SONG')
+
+/** 整组播放收藏的歌曲（只取歌曲收藏，演出不会混进队列；按服务端校验后的可见曲目入队） */
+async function playAllSongs() {
+  if (playingAll.value || !items.value.length) return
+  playingAll.value = true
+  actionErr.value = ''
+  try {
+    const ids = items.value.map((it) => it.targetId)
+    const songs = await getSongsBatch(ids)
+    if (!songs.length) throw new Error('收藏的歌曲当前都不可播放')
+    player.playQueue(songs, 0, { label: '我的收藏歌曲' })
+  } catch (e) {
+    actionErr.value = e.message || '播放失败'
+  } finally {
+    playingAll.value = false
+  }
+}
 </script>
 
 <template>
@@ -54,8 +76,14 @@ const isSong = computed(() => tab.value === 'SONG')
         <p class="micro-accent mb-1.5">MY — FAVORITES</p>
         <h1 class="serif text-2xl font-semibold">我的收藏</h1>
       </div>
-      <p class="tabular text-sm text-faint">{{ count }} 项</p>
+      <div class="flex items-center gap-3">
+        <button v-if="isSong && items.length" class="btn-primary !px-3 !py-1.5 !text-xs" :disabled="playingAll" @click="playAllSongs">
+          ▶ 播放全部歌曲
+        </button>
+        <p class="tabular text-sm text-faint">{{ count }} 项</p>
+      </div>
     </div>
+    <p v-if="actionErr" class="mb-3 text-xs text-red-500">{{ actionErr }}</p>
 
     <div class="mb-5 flex gap-2">
       <button

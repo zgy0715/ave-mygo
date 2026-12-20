@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 
 /**
  * HomeView 回归用例（锁定一次真实事故）：
@@ -33,11 +34,13 @@ const RouterLinkStub = { props: ['to'], template: '<a :href="to"><slot /></a>' }
 const mountHome = () =>
   mount(HomeView, {
     global: {
+      plugins: [createPinia()],
       stubs: {
         SongCard: SongStub,
         EventCard: EventStub,
         PastEventCard: PastStub,
         RouterLink: RouterLinkStub,
+        CoverArt: true,
       },
       directives: { reveal: {} },
     },
