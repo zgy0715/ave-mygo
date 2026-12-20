@@ -138,7 +138,7 @@ watch(() => band.value?.slug, () => {
   </div>
 
   <div v-else-if="band" class="wrap py-8">
-    <PageBack label="返回乐队列表" fallback="/bands" />
+    <PageBack label="乐队列表" fallback="/bands" />
 
     <!-- 乐队头图：sticky 满屏画布（媒体链：官方视频 → KV 图 → 渐变），lerp 缓动 + 纯 transform -->
     <div ref="heroWrap" class="relative h-[240vh]">
