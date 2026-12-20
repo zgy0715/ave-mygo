@@ -64,6 +64,19 @@ describe('演出购票', () => {
     ], 0, { label: '测试演出 · 测试场次 曲序', mode: 'order' })
   })
 
+  it('缺源曲的 MV / 官方链接只放行 http(s) 与受信平台，javascript: 不出现在 href', async () => {
+    eventApi.getSetlist.mockResolvedValueOnce([
+      { orderNo: 1, encore: false, songId: 2, songTitle: '危险链接', mvUrl: 'javascript:alert(1)', mvPlatform: 'BILIBILI', streamUrl: 'javascript:alert(2)', duration: 180, audioUrl: null },
+      { orderNo: 2, encore: false, songId: 3, songTitle: '正常外链', mvUrl: 'https://player.bilibili.com/player.html?bvid=BV1test', mvPlatform: 'BILIBILI', duration: 180, audioUrl: null },
+    ])
+    wrapper = mount(EventDetail, { global: { stubs: { FavoriteButton: true, PageBack: true, LoginGate: true, StatusBadge: true } } })
+    await flushPromises()
+    const hrefs = wrapper.findAll('a').map((a) => a.attributes('href')).filter(Boolean)
+    expect(hrefs.some((h) => h.startsWith('javascript:'))).toBe(false)
+    expect(wrapper.text()).toContain('暂无试听')
+    expect(hrefs).toContain('https://www.bilibili.com/video/BV1test')
+  })
+
   it('快速切换场次时忽略旧曲表的迟到响应', async () => {
     eventApi.getEvent.mockResolvedValueOnce({
       id: 1,

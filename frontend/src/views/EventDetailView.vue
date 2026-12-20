@@ -11,6 +11,7 @@ import { isGateDismissed } from '@/utils/loginGate'
 import { useAuthStore } from '@/stores/auth'
 import { usePlayerStore } from '@/stores/player'
 import { hasSource } from '@/utils/playback'
+import { parseMvUrl } from '@/utils/mv-url'
 import { getEvent, getSetlist } from '@/api/event'
 import { listBands } from '@/api/song'
 import { createOrder, payOrder, cancelOrder, myOrders } from '@/api/order'
@@ -148,6 +149,20 @@ async function loadSetlist() {
 function pickSession(id) {
   activeSessionId.value = id
   loadSetlist()
+}
+
+/** 仅放行 http(s) 外链（后台字段不可信，防 javascript: 等协议注入） */
+function safeExternal(url) {
+  try {
+    const u = new URL(String(url || '').trim())
+    return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password ? u.toString() : ''
+  } catch {
+    return ''
+  }
+}
+/** 缺源曲的 MV 入口：复用播放器的来源校验（只允许受信平台），无效返回空 */
+function mvLink(item) {
+  return parseMvUrl(item.mvUrl, item.mvPlatform).externalUrl
 }
 
 function playSetlist() {
@@ -335,10 +350,10 @@ onBeforeUnmount(() => clearInterval(timer))
             <span v-if="item.duration" class="tabular">
               {{ Math.floor(item.duration / 60) }}:{{ String(item.duration % 60).padStart(2, '0') }}
             </span>
-            <a v-if="!hasSource(item) && item.mvUrl" :href="item.mvUrl" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
+            <a v-if="!hasSource(item) && mvLink(item)" :href="mvLink(item)" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
               查看 MV
             </a>
-            <a v-else-if="!hasSource(item) && item.streamUrl" :href="item.streamUrl" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
+            <a v-else-if="!hasSource(item) && safeExternal(item.streamUrl)" :href="safeExternal(item.streamUrl)" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
               官方链接
             </a>
             <span v-else-if="!hasSource(item)" class="text-amber-700">暂无试听</span>
