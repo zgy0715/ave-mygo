@@ -1,6 +1,6 @@
 # 项目度量快照（唯一口径来源）
 
-> **快照时间：2026-11-02 21:00**（分支 `chore/repo-cleanup`，测试账号已清理）
+> **快照时间：2026-12-20**（docs/22 阶段 C/D/E 落地后更新）（分支 `chore/repo-cleanup`，测试账号已清理）
 > 原则：**本文是唯一数字来源**。`docs/17`、`docs/18` 等方案文档引用本文，不再各自复制数字——
 > 之前就是因为数字散落在多份文档里，一轮修复就出现「V1–V49 / V1–V52 / V1–V37」三种口径。
 
@@ -14,19 +14,19 @@
 | 后端代码行 | **8,571** | `find backend/src/main/java -name "*.java" -exec cat {} + \| wc -l` |
 | 前端源文件（不含测试） | **65**（其中 `.vue` **43**） | `find frontend/src -name "*.vue" -o -name "*.js" \| grep -v __tests__ \| wc -l` |
 | 前端代码行（不含测试） | **8,225** | 同上 `\| xargs cat \| wc -l` |
-| 后端接口（Mapping 注解） | **61** | `grep -rhoE "@(Get\|Post\|Patch\|Put\|Delete)Mapping" src/main/java --include=*Controller.java \| wc -l` |
-| Flyway 迁移 | **55 个文件（V1–V55）** | `ls src/main/resources/db/migration/*.sql \| wc -l` |
-| 数据库表 | **19 张业务表** + `flyway_schema_history` | `SELECT COUNT(*) FROM information_schema.tables ...` |
+| 后端接口（Mapping 注解） | **68** | `grep -rhoE "@(Get\|Post\|Patch\|Put\|Delete)Mapping" src/main/java --include=*Controller.java \| wc -l` |
+| Flyway 迁移 | **56 个文件（V1–V56）** | `ls src/main/resources/db/migration/*.sql \| wc -l` |
+| 数据库表 | **20 张业务表**（新增 `entity_alias`，见 V56）+ `flyway_schema_history` | `SELECT COUNT(*) FROM information_schema.tables ...` |
 
 ## 二、测试规模
 
-> 后端与前端单测于 **2026-12-20** 验证通过（无失败、无跳过）；前端单测含 docs/22 交互修复与阶段 D 曲序试听，共 158 例 / 23 个文件。
+> 后端与前端单测于 **2026-12-20** 验证通过（无失败、无跳过）；前端单测含 docs/22 交互修复及阶段 C/D/E，共 162 例 / 23 个文件。
 > 后端数量取本次 Surefire 报告。E2E 本轮未运行，以下 E2E 仍为历史快照，业务数据快照日期保持不变。
 
 | 层 | 规模 | 命令 |
 |---|---|---|
-| 后端测试 | **215 用例 / 41 个测试类** | `./mvnw test` |
-| 前端单测 | **158 用例 / 23 个文件**（2026-12-20） | `npm run test` |
+| 后端测试 | **223 用例 / 43 个测试类**（2026-12-20） | `./mvnw test` |
+| 前端单测 | **162 用例 / 23 个文件**（2026-12-20） | `npm run test` |
 | E2E | **20 用例 / 8 个 spec** | `npx playwright test --list` |
 
 > E2E 前置：后端 8080 + 前端 5173 都要在跑，否则会大面积 `ERR_CONNECTION_REFUSED`（不是代码问题）。
