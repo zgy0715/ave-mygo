@@ -1,9 +1,11 @@
 package com.avemygo.song;
 
 import com.avemygo.common.BizException;
+import com.avemygo.song.dto.SongDtos.AlbumDetail;
 import com.avemygo.song.dto.SongDtos.SongDetail;
 import com.avemygo.song.dto.SongDtos.SongItem;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
@@ -68,6 +70,29 @@ public class SongService {
                         s.getDuration(), s.getCoverUrl(), s.getAudioUrl(), s.getStreamUrl(),
                         s.getMvUrl(), s.getMvPlatform(), s.getTags(), s.getReleaseDate()))
                 .toList();
+    }
+
+    /** 专辑详情：专辑元信息 + 按曲序排列的可见曲目（下架/不存在 40401） */
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public AlbumDetail albumDetail(Long id) {
+        Album album = albumRepository.findById(id)
+                .orElseThrow(() -> new BizException(40401, "专辑不存在"));
+        String bandName = bandRepository.findById(album.getBandId()).map(Band::getName).orElse(null);
+        List<Song> songs = songRepository.findByAlbumIdAndStatusOrderByTrackNoAscIdAsc(id, (byte) 1);
+        return new AlbumDetail(album.getId(), album.getName(), album.getType(), album.getCoverUrl(),
+                album.getReleaseDate(), album.getBandId(), bandName, toItems(songs));
+    }
+
+    /** 批量实体 → SongItem（整表小映射缓存，防 N+1） */
+    private List<SongItem> toItems(List<Song> songs) {
+        if (songs == null || songs.isEmpty()) return List.of();
+        Map<Short, String> bandNames = toMap(bandRepository.findAll(), Band::getId, Band::getName);
+        Map<Long, String> albumNames = toMap(albumRepository.findAll(), Album::getId, Album::getName);
+        return songs.stream().map(s -> new SongItem(
+                s.getId(), s.getTitle(), s.getBandId(), bandNames.get(s.getBandId()),
+                s.getAlbumId(), s.getAlbumId() == null ? null : albumNames.get(s.getAlbumId()),
+                s.getDuration(), s.getCoverUrl(), s.getAudioUrl(), s.getStreamUrl(),
+                s.getMvUrl(), s.getMvPlatform(), s.getTags(), s.getReleaseDate())).toList();
     }
 
     /** 歌曲详情：下架/不存在一律 40401，不向前台区分 */

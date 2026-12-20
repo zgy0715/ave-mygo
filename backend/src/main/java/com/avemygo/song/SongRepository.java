@@ -27,7 +27,9 @@ public interface SongRepository extends JpaRepository<Song, Long> {
               AND (:keyword IS NULL
                    OR LOWER(s.title) LIKE LOWER(CONCAT('%', :keyword, '%'))
                    OR EXISTS (SELECT 1 FROM Band b WHERE b.id = s.bandId
-                              AND LOWER(b.name) LIKE LOWER(CONCAT('%', :keyword, '%'))))
+                              AND LOWER(b.name) LIKE LOWER(CONCAT('%', :keyword, '%')))
+                   OR EXISTS (SELECT 1 FROM Album a WHERE a.id = s.albumId
+                              AND LOWER(a.name) LIKE LOWER(CONCAT('%', :keyword, '%'))))
               AND (:tag IS NULL OR FUNCTION('FIND_IN_SET', :tag, s.tags) > 0)
             """)
     Page<Song> search(@Param("bandId") Short bandId,
@@ -47,6 +49,9 @@ public interface SongRepository extends JpaRepository<Song, Long> {
     Page<Song> searchAdmin(@Param("bandId") Short bandId, @Param("keyword") String keyword, Pageable pageable);
 
     List<Song> findByIdInAndStatus(Collection<Long> ids, Byte status);
+
+    /** 专辑曲目（按曲序，仅上架） */
+    List<Song> findByAlbumIdAndStatusOrderByTrackNoAscIdAsc(Long albumId, Byte status);
 
     Optional<Song> findByIdAndStatus(Long id, Byte status);
 

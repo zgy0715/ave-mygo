@@ -4,6 +4,7 @@ import com.avemygo.common.ApiResponse;
 import com.avemygo.event.dto.EventDtos.EventDetail;
 import com.avemygo.event.dto.EventDtos.EventItem;
 import com.avemygo.event.dto.EventDtos.SetlistItemView;
+import com.avemygo.event.dto.EventDtos.SongLiveRef;
 import lombok.RequiredArgsConstructor;
 import java.util.List;
 import org.springframework.data.domain.Page;
@@ -37,6 +38,12 @@ public class EventController {
     @GetMapping("/{id}")
     public ApiResponse<EventDetail> detail(@PathVariable Long id) {
         return ApiResponse.ok(eventService.detail(id));
+    }
+
+    /** 歌曲反查演出场次（歌曲详情页「演出现场」，公开可看） */
+    @GetMapping("/by-song/{songId}")
+    public ApiResponse<List<SongLiveRef>> bySong(@PathVariable Long songId) {
+        return ApiResponse.ok(eventService.songAppearances(songId));
     }
 
     /** 某场次的演出歌单（setlist_item + song 联取，公开可看） */

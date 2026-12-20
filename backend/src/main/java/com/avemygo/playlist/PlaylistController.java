@@ -3,6 +3,11 @@ package com.avemygo.playlist;
 import com.avemygo.common.ApiResponse;
 import com.avemygo.playlist.PlaylistDtos.AddSongRequest;
 import com.avemygo.playlist.PlaylistDtos.CreateRequest;
+import com.avemygo.playlist.PlaylistDtos.DraftRequest;
+import com.avemygo.playlist.PlaylistDtos.FromSetlistRequest;
+import com.avemygo.playlist.PlaylistDtos.FromSetlistResult;
+import com.avemygo.playlist.PlaylistDtos.PlaylistDraft;
+import com.avemygo.playlist.PlaylistDtos.ReorderRequest;
 import com.avemygo.playlist.PlaylistDtos.PlaylistDetail;
 import com.avemygo.playlist.PlaylistDtos.PlaylistSummary;
 import com.avemygo.playlist.PlaylistDtos.UpdateRequest;
@@ -27,6 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlaylistController {
 
     private final PlaylistService service;
+    private final PlaylistDraftService draftService;
 
     @GetMapping
     public ApiResponse<List<PlaylistSummary>> list(Authentication auth) {
@@ -54,6 +60,27 @@ public class PlaylistController {
     @GetMapping("/{id}")
     public ApiResponse<PlaylistDetail> detail(@PathVariable Long id, Authentication auth) {
         return ApiResponse.ok(service.detail(uid(auth), id));
+    }
+
+    /** 调整歌单曲目顺序（完整排列） */
+    @PatchMapping("/{id}/order")
+    public ApiResponse<PlaylistDetail> reorder(@PathVariable Long id,
+                                               @Valid @RequestBody ReorderRequest req,
+                                               Authentication auth) {
+        return ApiResponse.ok(service.reorder(uid(auth), id, req.songIds()));
+    }
+
+    /** 把演出场次曲表保存为个人歌单（去重；返回跳过重复/不可用数量） */
+    @PostMapping("/from-setlist")
+    public ApiResponse<FromSetlistResult> fromSetlist(@Valid @RequestBody FromSetlistRequest req,
+                                                      Authentication auth) {
+        return ApiResponse.ok(service.createFromSetlist(uid(auth), req.sessionId(), req.name()));
+    }
+
+    /** AI 候选歌单预览（不写库；用户确认后走创建歌单+加歌接口） */
+    @PostMapping("/draft")
+    public ApiResponse<PlaylistDraft> draft(@Valid @RequestBody DraftRequest req, Authentication auth) {
+        return ApiResponse.ok(draftService.draft(uid(auth), req.prompt()));
     }
 
     @PostMapping("/{id}/songs")

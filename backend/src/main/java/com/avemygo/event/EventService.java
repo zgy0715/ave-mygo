@@ -5,6 +5,7 @@ import com.avemygo.event.dto.EventDtos.EventDetail;
 import com.avemygo.event.dto.EventDtos.EventItem;
 import com.avemygo.event.dto.EventDtos.SessionView;
 import com.avemygo.event.dto.EventDtos.SetlistItemView;
+import com.avemygo.event.dto.EventDtos.SongLiveRef;
 import com.avemygo.event.dto.EventDtos.TicketTypeView;
 import com.avemygo.song.Band;
 import com.avemygo.song.BandRepository;
@@ -138,6 +139,40 @@ public class EventService {
                             bandNames.get(song.getBandId()), song.getCoverUrl(), song.getAudioUrl(),
                             song.getStreamUrl(), song.getMvUrl(), song.getMvPlatform());
                 })
+                .toList();
+    }
+
+    /**
+     * 歌曲反查演出场次（docs/22 阶段 D）：按开演时间倒序，只返回非草稿演出的场次；
+     * 歌曲不存在/已下架 40401。
+     */
+    @Transactional(readOnly = true)
+    public List<SongLiveRef> songAppearances(Long songId) {
+        songRepository.findByIdAndStatus(songId, (byte) 1)
+                .orElseThrow(() -> new BizException(40401, "歌曲不存在"));
+        List<SetlistItem> items = setlistItemRepository.findBySongId(songId);
+        if (items.isEmpty()) return List.of();
+        Map<Long, LiveSession> sessions = sessionRepository.findAllById(
+                        items.stream().map(SetlistItem::getSessionId).distinct().toList())
+                .stream().collect(Collectors.toMap(LiveSession::getId, Function.identity()));
+        Map<Long, LiveEvent> events = eventRepository.findAllById(
+                        sessions.values().stream().map(LiveSession::getEventId).distinct().toList())
+                .stream().filter(e -> !"DRAFT".equals(e.getStatus()))
+                .collect(Collectors.toMap(LiveEvent::getId, Function.identity()));
+        return items.stream()
+                .filter(i -> {
+                    LiveSession s = sessions.get(i.getSessionId());
+                    return s != null && events.containsKey(s.getEventId());
+                })
+                .map(i -> {
+                    LiveSession s = sessions.get(i.getSessionId());
+                    LiveEvent e = events.get(s.getEventId());
+                    return new SongLiveRef(e.getId(), e.getTitle(), e.getVenue(), e.getPosterUrl(), e.getStatus(),
+                            s.getId(), s.getName(), s.getStartTime(), i.getIsEncore() == (byte) 1, i.getOrderNo());
+                })
+                .sorted(java.util.Comparator
+                        .comparing(SongLiveRef::startTime, java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder()))
+                        .thenComparing(SongLiveRef::orderNo))
                 .toList();
     }
 }

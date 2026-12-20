@@ -48,4 +48,12 @@ public class EventDtos {
             String streamUrl, String mvUrl, String mvPlatform
     ) {
     }
+
+    /** 歌曲 → 演出现场反查项（歌曲详情页「演出现场」） */
+    public record SongLiveRef(
+            Long eventId, String eventTitle, String venue, String posterUrl, String eventStatus,
+            Long sessionId, String sessionName, LocalDateTime startTime,
+            Boolean encore, Integer orderNo
+    ) {
+    }
 }

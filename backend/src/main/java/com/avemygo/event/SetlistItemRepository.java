@@ -11,6 +11,9 @@ public interface SetlistItemRepository extends JpaRepository<SetlistItem, Long> 
 
     List<SetlistItem> findBySessionIdOrderByOrderNoAsc(Long sessionId);
 
+    /** 歌曲反查：这首歌出现在哪些场次的曲表中 */
+    List<SetlistItem> findBySongId(Long songId);
+
     long countBySessionId(Long sessionId);
 
     /**
